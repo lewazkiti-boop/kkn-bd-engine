@@ -2221,6 +2221,92 @@ function Field({ label, children }) {
 // mobile Safari and webviews like this one — it often won't show suggestions until the text is a
 // near-exact match, if at all — so this filters and renders the list itself instead. The blur
 // handler is delayed slightly so a tap on a suggestion registers before the dropdown unmounts.
+// A drop-down you can type into, for picking one existing record from a long list. The list sits
+// in the page flow (so the sheet can scroll it above the phone keyboard) and stays open if the
+// keyboard is dismissed; it closes on a choice or a tap elsewhere.
+function SearchSelect({ value, onChange, items, getLabel, ariaLabel }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
+  const selected = items.find((x) => x.id === value);
+  const selectedLabel = selected ? getLabel(selected) : "";
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = open
+    ? items
+        .filter((x) => {
+          const text = `${getLabel(x) || ""} ${x.contact || ""}`.toLowerCase();
+          return words.every((w) => text.includes(w));
+        })
+        .sort((a, b) => (getLabel(a) || "").localeCompare(getLabel(b) || ""))
+    : [];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (e) => { if (!wrapRef.current?.contains(e.target)) { setOpen(false); setQuery(""); } };
+    document.addEventListener("click", outside, true); // capture: the sheet stops bubbling
+    // Once the keyboard is up, lift the field to the top so the matches are visible under it.
+    const timer = setTimeout(() => {
+      const body = wrapRef.current?.closest(".sheet-body");
+      if (body) body.scrollTop += wrapRef.current.getBoundingClientRect().top - body.getBoundingClientRect().top - 36;
+    }, 350);
+    return () => { document.removeEventListener("click", outside, true); clearTimeout(timer); };
+  }, [open]);
+
+  const choose = (id) => {
+    onChange(id);
+    setOpen(false);
+    setQuery("");
+    inputRef.current?.blur();
+  };
+
+  return (
+    <div ref={wrapRef} className="search-select">
+      <input
+        ref={inputRef}
+        role="combobox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        value={open ? query : selectedLabel}
+        placeholder={selectedLabel || "Type to search…"}
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="done"
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); if (query.trim() && matches[0]) choose(matches[0].id); }
+          if (e.key === "Escape" || e.key === "Tab") { setOpen(false); setQuery(""); }
+        }}
+      />
+      {open && (
+        <div className="search-select-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+          {selected && !query && (
+            <button type="button" className="suggest-dropdown-row search-select-clear" onClick={() => choose("")}>
+              ✕ Clear selection
+            </button>
+          )}
+          {matches.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              role="option"
+              aria-selected={x.id === value}
+              className={`suggest-dropdown-row ${x.id === value ? "search-select-current" : ""}`}
+              onClick={() => choose(x.id)}
+            >
+              {getLabel(x) || "Untitled"}
+            </button>
+          ))}
+          {matches.length === 0 && <p className="search-select-empty">No matches.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SuggestInput({ value, onChange, suggestions, placeholder, autoFocus }) {
   const [open, setOpen] = useState(false);
   const q = (value || "").trim().toLowerCase();
@@ -2881,14 +2967,17 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
                 </Field>
               )}
               {linkedSourceConfig && (
-                <Field label={linkedSourceConfig.fieldLabel}>
-                  <select value={f.sourceDetailId} onChange={set("sourceDetailId")}>
-                    <option value="">Select…</option>
-                    {linkedSourceConfig.list.map((item) => (
-                      <option key={item.id} value={item.id}>{linkedSourceConfig.getLabel(item)}</option>
-                    ))}
-                  </select>
-                </Field>
+                <div className="field">
+                  <span>{linkedSourceConfig.fieldLabel}</span>
+                  <SearchSelect
+                    key={f.source}
+                    ariaLabel={linkedSourceConfig.fieldLabel}
+                    value={f.sourceDetailId}
+                    onChange={(id) => setF((prev) => ({ ...prev, sourceDetailId: id }))}
+                    items={linkedSourceConfig.list}
+                    getLabel={linkedSourceConfig.getLabel}
+                  />
+                </div>
               )}
             </>
           )}
@@ -7957,6 +8046,11 @@ export function Style() {
       .field select{ text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
       .field input:focus, .field select:focus, .field textarea:focus{ border-color:var(--gold); box-shadow:0 0 0 3px rgba(200,155,60,0.18); }
       .suggest-input-wrap{ position:relative; }
+      .search-select input{ width:100%; }
+      .search-select-list{ margin-top:4px; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 20px rgba(11,20,32,0.12); max-height:220px; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; flex-shrink:0; }
+      .search-select-current{ background:var(--cream); font-weight:700; }
+      .search-select-clear{ color:var(--muted); font-weight:600; }
+      .search-select-empty{ margin:0; padding:10px 12px; font-size:13px; color:var(--muted); font-weight:400; }
       .suggest-dropdown{ position:absolute; top:calc(100% + 4px); left:0; right:0; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 20px rgba(11,20,32,0.18); max-height:220px; overflow-y:auto; z-index:6; }
       .suggest-dropdown-row{ display:block; width:100%; text-align:left; padding:10px 12px; font-size:13.5px; color:var(--ink); background:none; border:none; border-bottom:1px solid var(--line); font-family:inherit; }
       .suggest-dropdown-row:last-child{ border-bottom:none; }
