@@ -789,6 +789,10 @@ function monthTrend(current, previous) {
 }
 // A referral partner's name plus their affiliated organization, e.g. "Amina — KMP & Associates" —
 // falls back to the bare name when no institution is set (including on older, pre-field records).
+const dayLabel = (iso) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+};
 const referralDisplayName = (r) => (r?.institution?.trim() ? `${r.name} — ${r.institution.trim()}` : r?.name || "");
 
 // Type-ahead suggestions for the free-text "Occupation / role" field on individual clients and
@@ -1929,6 +1933,12 @@ function ReminderCard({ item, ownerName, kindLabel, onOpen, onMarkDone, onResche
 }
 
 // Gathers every open next-action across prospects, clients, tenders, and referrals into one shape.
+// A one-shot tender's story ends at Result — no more action needed, so reminders stop. A won
+// empanelment reaching Result is the opposite: that's when the ongoing relationship (and its
+// renewal cycle) actually begins, so its next-action reminders should keep firing past that
+// stage. A lost or withdrawn empanelment application has truly concluded, same as a lost tender.
+const tenderNeedsReminders = (t) => t.stage !== "result" || (t.kind === "empanelment" && t.outcome === "Won");
+
 function collectReminders(store) {
   const items = [];
   store.prospects.forEach((p) => {
@@ -1945,12 +1955,7 @@ function collectReminders(store) {
     }
   });
   store.tenders.forEach((t) => {
-    // A one-shot tender's story ends at Result — no more action needed, so reminders stop. A won
-    // empanelment reaching Result is the opposite: that's when the ongoing relationship (and its
-    // renewal cycle) actually begins, so its next-action reminders should keep firing past that
-    // stage. A lost or withdrawn empanelment application has truly concluded, same as a lost tender.
-    const stillNeedsReminders = t.stage !== "result" || (t.kind === "empanelment" && t.outcome === "Won");
-    if (t.nextActionDate && stillNeedsReminders) {
+    if (t.nextActionDate && tenderNeedsReminders(t)) {
       items.push({ kind: "tender", id: t.id, title: t.title, action: t.nextAction, date: t.nextActionDate, time: t.nextActionTime || "", ownerId: t.responsiblePartner, ref: t });
     }
   });
@@ -2216,6 +2221,92 @@ function Field({ label, children }) {
 // mobile Safari and webviews like this one — it often won't show suggestions until the text is a
 // near-exact match, if at all — so this filters and renders the list itself instead. The blur
 // handler is delayed slightly so a tap on a suggestion registers before the dropdown unmounts.
+// A drop-down you can type into, for picking one existing record from a long list. The list sits
+// in the page flow (so the sheet can scroll it above the phone keyboard) and stays open if the
+// keyboard is dismissed; it closes on a choice or a tap elsewhere.
+function SearchSelect({ value, onChange, items, getLabel, ariaLabel }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
+  const selected = items.find((x) => x.id === value);
+  const selectedLabel = selected ? getLabel(selected) : "";
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = open
+    ? items
+        .filter((x) => {
+          const text = `${getLabel(x) || ""} ${x.contact || ""}`.toLowerCase();
+          return words.every((w) => text.includes(w));
+        })
+        .sort((a, b) => (getLabel(a) || "").localeCompare(getLabel(b) || ""))
+    : [];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (e) => { if (!wrapRef.current?.contains(e.target)) { setOpen(false); setQuery(""); } };
+    document.addEventListener("click", outside, true); // capture: the sheet stops bubbling
+    // Once the keyboard is up, lift the field to the top so the matches are visible under it.
+    const timer = setTimeout(() => {
+      const body = wrapRef.current?.closest(".sheet-body");
+      if (body) body.scrollTop += wrapRef.current.getBoundingClientRect().top - body.getBoundingClientRect().top - 36;
+    }, 350);
+    return () => { document.removeEventListener("click", outside, true); clearTimeout(timer); };
+  }, [open]);
+
+  const choose = (id) => {
+    onChange(id);
+    setOpen(false);
+    setQuery("");
+    inputRef.current?.blur();
+  };
+
+  return (
+    <div ref={wrapRef} className="search-select">
+      <input
+        ref={inputRef}
+        role="combobox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        value={open ? query : selectedLabel}
+        placeholder={selectedLabel || "Type to search…"}
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="done"
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") { e.preventDefault(); if (query.trim() && matches[0]) choose(matches[0].id); }
+          if (e.key === "Escape" || e.key === "Tab") { setOpen(false); setQuery(""); }
+        }}
+      />
+      {open && (
+        <div className="search-select-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+          {selected && !query && (
+            <button type="button" className="suggest-dropdown-row search-select-clear" onClick={() => choose("")}>
+              ✕ Clear selection
+            </button>
+          )}
+          {matches.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              role="option"
+              aria-selected={x.id === value}
+              className={`suggest-dropdown-row ${x.id === value ? "search-select-current" : ""}`}
+              onClick={() => choose(x.id)}
+            >
+              {getLabel(x) || "Untitled"}
+            </button>
+          ))}
+          {matches.length === 0 && <p className="search-select-empty">No matches.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SuggestInput({ value, onChange, suggestions, placeholder, autoFocus }) {
   const [open, setOpen] = useState(false);
   const q = (value || "").trim().toLowerCase();
@@ -2510,9 +2601,46 @@ function fingerprint(value) {
   for (let i = 0; i < str.length; i += 1) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
   return String(h);
 }
-function useFormDraft(kind, item, buildInitial) {
-  const key = draftKey(kind, item);
-  const [initial] = useState(buildInitial);
+// A form opened from "Add reminder" on the calendar arrives with the chosen date filled in.
+// Moving an existing reminder to a new date starts the next action afresh. A brand-new record
+// defaults to the person adding it, so it counts towards their own reminder alerts.
+function calendarSeed(reminder, item, partners, me) {
+  const seed = { nextActionDate: reminder.date };
+  if (!item) {
+    seed.nextActionTime = "";
+    if (partners.some((p) => p.id === me)) seed.responsiblePartner = me;
+  } else if (item.nextActionDate !== reminder.date) {
+    seed.nextActionTime = "";
+    if (item.nextActionDate) seed.nextAction = "";
+  }
+  return seed;
+}
+const replacesReminder = (reminder, item) => Boolean(reminder && item?.nextActionDate && item.nextActionDate !== reminder.date);
+
+function CalendarReminderNote({ reminder, existing }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    // An existing record opens with its next-action fields further down — bring them into view.
+    if (!reminder || !existing) return;
+    const body = ref.current?.closest(".sheet-body");
+    const target = body?.querySelector(".date-time-col");
+    if (target) body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - 70;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (!reminder) return null;
+  return (
+    <div ref={ref} className="draft-banner calendar-note" role="status">
+      📅 Reminder for {dayLabel(reminder.date)}. Add the time and next action, then save.
+    </div>
+  );
+}
+
+function useFormDraft(kind, item, buildInitial, reminder, partners, me) {
+  // Calendar drafts are kept apart, so they never overwrite or leak into an ordinary edit.
+  const key = draftKey(kind, item) + (reminder ? `:cal:${reminder.date}` : "");
+  const [initial] = useState(() => (
+    reminder ? { ...buildInitial(), ...calendarSeed(reminder, item, partners, me) } : buildInitial()
+  ));
   // Read the saved draft once, synchronously, so the very first render already shows it.
   const [start] = useState(() => {
     const saved = deviceState.get(key);
@@ -2552,7 +2680,7 @@ function DraftBanner({ draft }) {
   );
 }
 
-function ProspectModal({ prospect, partners, referrals, clients, prospects, tenders, activity, practices, sectors, occupations, organizations, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillOrg, onSave, onDelete, onClose, markSeen, getDayLoad }) {
+function ProspectModal({ prospect, partners, referrals, clients, prospects, tenders, activity, practices, sectors, occupations, organizations, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillOrg, onSave, onDelete, onClose, markSeen, getDayLoad, reminder }) {
   const [f, setF, draft] = useFormDraft("prospect", prospect, () => (
     prospect
       ? {
@@ -2592,7 +2720,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
           notesHistory: [],
           statusHistory: [],
         }
-  ));
+  ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
@@ -2675,6 +2803,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
         </div>
         <div className="sheet-body">
           <DraftBanner draft={draft} />
+          <CalendarReminderNote reminder={reminder} existing={Boolean(prospect)} />
           {!editingDetails ? (
             <div className="record-summary">
               <div className="record-summary-top">
@@ -2838,14 +2967,17 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
                 </Field>
               )}
               {linkedSourceConfig && (
-                <Field label={linkedSourceConfig.fieldLabel}>
-                  <select value={f.sourceDetailId} onChange={set("sourceDetailId")}>
-                    <option value="">Select…</option>
-                    {linkedSourceConfig.list.map((item) => (
-                      <option key={item.id} value={item.id}>{linkedSourceConfig.getLabel(item)}</option>
-                    ))}
-                  </select>
-                </Field>
+                <div className="field">
+                  <span>{linkedSourceConfig.fieldLabel}</span>
+                  <SearchSelect
+                    key={f.source}
+                    ariaLabel={linkedSourceConfig.fieldLabel}
+                    value={f.sourceDetailId}
+                    onChange={(id) => setF((prev) => ({ ...prev, sourceDetailId: id }))}
+                    items={linkedSourceConfig.list}
+                    getLabel={linkedSourceConfig.getLabel}
+                  />
+                </div>
               )}
             </>
           )}
@@ -3014,7 +3146,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
               setSaveError("");
               const prevHistory = f.statusHistory || [];
               const statusChanged = !prospect || prospect.status !== f.status;
-              const actionCompleted = prospect && prospect.nextAction && prospect.nextAction !== f.nextAction;
+              const actionCompleted = !replacesReminder(reminder, prospect) && prospect && prospect.nextAction && prospect.nextAction !== f.nextAction;
               const newEntries = [];
               if (actionCompleted) {
                 newEntries.push({ kind: "action", text: prospect.nextAction, date: todayISO(), partnerId: me });
@@ -3041,7 +3173,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
   );
 }
 
-function ReferralModal({ item, prefillName, partners, practices, referralTypes, nextActionSuggestions, me, onSave, onDelete, onClose, markSeen, getDayLoad }) {
+function ReferralModal({ item, prefillName, partners, practices, referralTypes, nextActionSuggestions, me, onSave, onDelete, onClose, markSeen, getDayLoad, reminder }) {
   // practiceFed used to be a single free-text string ("Tax / Corporate") — treat that as a legacy
   // value and split it into tags on open, rather than losing it or forcing a re-entry.
   const normalizePracticeFed = (val) => {
@@ -3076,7 +3208,7 @@ function ReferralModal({ item, prefillName, partners, practices, referralTypes, 
           notes: "",
           notesHistory: [],
         }
-  ));
+  ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
@@ -3103,6 +3235,7 @@ function ReferralModal({ item, prefillName, partners, practices, referralTypes, 
         </div>
         <div className="sheet-body">
           <DraftBanner draft={draft} />
+          <CalendarReminderNote reminder={reminder} existing={Boolean(item)} />
           {!editingDetails ? (
             <div className="record-summary">
               <div className="record-summary-top">
@@ -3254,7 +3387,7 @@ function ReferralModal({ item, prefillName, partners, practices, referralTypes, 
   );
 }
 
-function ClientModal({ item, partners, sectors, occupations, prospects, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillName, onSave, onDelete, onLogNewWork, onClose, markSeen, getDayLoad }) {
+function ClientModal({ item, partners, sectors, occupations, prospects, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillName, onSave, onDelete, onLogNewWork, onClose, markSeen, getDayLoad, reminder }) {
   const [f, setF, draft] = useFormDraft("client", item, () => (
     item
       ? {
@@ -3294,7 +3427,7 @@ function ClientModal({ item, partners, sectors, occupations, prospects, position
           notes: "",
           notesHistory: [],
         }
-  ));
+  ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
@@ -3327,6 +3460,7 @@ function ClientModal({ item, partners, sectors, occupations, prospects, position
         </div>
         <div className="sheet-body">
           <DraftBanner draft={draft} />
+          <CalendarReminderNote reminder={reminder} existing={Boolean(item)} />
           {voiceSupported && (
             voiceFillOpen ? (
               <VoiceFillPanel fields={CLIENT_VOICE_FIELDS} f={f} setF={setF} onExit={() => setVoiceFillOpen(false)} />
@@ -3584,7 +3718,7 @@ function ClientModal({ item, partners, sectors, occupations, prospects, position
   );
 }
 
-function TenderModal({ tender, partners, clients, prospects, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillTitle, onSave, onDelete, onAutoCreateClient, onAddAsWonProspect, onLogNewWork, onClose, markSeen, getDayLoad }) {
+function TenderModal({ tender, partners, clients, prospects, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillTitle, onSave, onDelete, onAutoCreateClient, onAddAsWonProspect, onLogNewWork, onClose, markSeen, getDayLoad, reminder }) {
   const [f, setF, draft] = useFormDraft("tender", tender, () => (
     tender
       ? {
@@ -3624,7 +3758,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
           notesHistory: [],
           stageHistory: [],
         }
-  ));
+  ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   const [showContact, setShowContact] = useState(Boolean(tender?.contactPhone || tender?.contactEmail));
@@ -3698,6 +3832,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
         </div>
         <div className="sheet-body">
           <DraftBanner draft={draft} />
+          <CalendarReminderNote reminder={reminder} existing={Boolean(tender)} />
           {voiceSupported && (
             voiceFillOpen ? (
               <VoiceFillPanel fields={TENDER_VOICE_FIELDS} f={f} setF={setF} onExit={() => setVoiceFillOpen(false)} />
@@ -3955,7 +4090,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
               setSaveError("");
               const prevHistory = f.stageHistory || [];
               const stageChanged = !tender || tender.stage !== f.stage;
-              const actionCompleted = tender && tender.nextAction && tender.nextAction !== f.nextAction;
+              const actionCompleted = !replacesReminder(reminder, tender) && tender && tender.nextAction && tender.nextAction !== f.nextAction;
               const newEntries = [];
               if (actionCompleted) {
                 newEntries.push({ kind: "action", text: tender.nextAction, date: todayISO(), partnerId: me });
@@ -4946,6 +5081,8 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [importReferralsOpen, setImportReferralsOpen] = useState(false);
   const [exportingType, setExportingType] = useState(null);
   const [prospectPrefill, setProspectPrefill] = useState("");
+  const [calendarReminder, setCalendarReminder] = useState(null);
+  const reminderFor = (kind) => (calendarReminder?.kind === kind ? calendarReminder : null);
   const [clientPrefill, setClientPrefill] = useState("");
   const [referralPrefill, setReferralPrefill] = useState("");
   const [tenderPrefill, setTenderPrefill] = useState("");
@@ -5436,6 +5573,10 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           setOpenTender={setOpenTender}
           setOpenReferral={setOpenReferral}
           setProspectPrefill={setProspectPrefill}
+          setClientPrefill={setClientPrefill}
+          setReferralPrefill={setReferralPrefill}
+          setTenderPrefill={setTenderPrefill}
+          setCalendarReminder={setCalendarReminder}
         />
       )}
 
@@ -5866,6 +6007,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
 
       {openProspect !== undefined && (
         <ProspectModal
+          reminder={reminderFor("prospect")}
           prospect={openProspect}
           partners={store.partners}
           referrals={store.referrals}
@@ -5884,7 +6026,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           prefillOrg={prospectPrefill}
           onSave={store.saveProspect}
           onDelete={store.deleteProspect}
-          onClose={() => { setOpenProspect(undefined); setProspectPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenProspect(undefined); setProspectPrefill(""); }}
           markSeen={store.markProspectSeen}
           getDayLoad={getDayLoad}
         />
@@ -5902,6 +6044,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
 
       {openClient !== undefined && (
         <ClientModal
+          reminder={reminderFor("client")}
           item={openClient}
           partners={store.partners}
           sectors={store.sectors}
@@ -5915,12 +6058,13 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           onSave={store.saveClient}
           onDelete={store.deleteClient}
           onLogNewWork={(name) => {
+            setCalendarReminder(null);
             setProspectPrefill(name);
             setOpenProspect(null);
             setOpenClient(undefined);
             setClientPrefill("");
           }}
-          onClose={() => { setOpenClient(undefined); setClientPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenClient(undefined); setClientPrefill(""); }}
           markSeen={store.markClientSeen}
           getDayLoad={getDayLoad}
         />
@@ -5938,6 +6082,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
 
       {openReferral !== undefined && (
         <ReferralModal
+          reminder={reminderFor("referral")}
           item={openReferral}
           prefillName={referralPrefill}
           partners={store.partners}
@@ -5947,7 +6092,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           me={me}
           onSave={store.saveReferral}
           onDelete={store.deleteReferral}
-          onClose={() => { setOpenReferral(undefined); setReferralPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenReferral(undefined); setReferralPrefill(""); }}
           markSeen={store.markReferralSeen}
           getDayLoad={getDayLoad}
         />
@@ -5965,6 +6110,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
 
       {openTender !== undefined && (
         <TenderModal
+          reminder={reminderFor("tender")}
           tender={openTender}
           partners={store.partners}
           clients={store.clients}
@@ -6001,6 +6147,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
             });
           }}
           onLogNewWork={(name) => {
+            setCalendarReminder(null);
             setProspectPrefill(name);
             setOpenProspect(null);
             setOpenTender(undefined);
@@ -6036,7 +6183,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
               statusHistory: [{ kind: "stage", stage: "won", date: todayISO(), partnerId: me }],
             });
           }}
-          onClose={() => { setOpenTender(undefined); setTenderPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenTender(undefined); setTenderPrefill(""); }}
           markSeen={store.markTenderSeen}
           getDayLoad={getDayLoad}
         />
@@ -6057,11 +6204,137 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
 
 const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", retainer: "Retainer" };
 
-function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setProspectPrefill }) {
+const REMINDER_TYPES = [
+  { kind: "client", label: "Client", records: (store) => store.clients, name: (c) => c.name },
+  { kind: "referral", label: "Referral partner", records: (store) => store.referrals, name: referralDisplayName },
+  {
+    kind: "prospect",
+    label: "Prospect",
+    records: (store) => store.prospects.filter((p) => !p.archived && !["won", "lost"].includes(p.status)),
+    name: (p) => p.organization,
+    hint: "Won, lost and archived prospects aren't listed.",
+  },
+  {
+    kind: "tender",
+    label: "Tender",
+    records: (store) => store.tenders.filter((t) => !t.archived && tenderNeedsReminders(t)),
+    name: (t) => t.title,
+    hint: "Concluded and archived tenders aren't listed.",
+  },
+];
+
+function AddReminderModal({ date, store, onPick, onClose }) {
+  const [type, setType] = useState(null);
+  const [query, setQuery] = useState("");
+  const [replacing, setReplacing] = useState(null);
+  const matches = type
+    ? type.records(store)
+        .filter((r) => matchesSearch(query, [type.name(r), r.contact]))
+        .sort((a, b) => (type.name(a) || "").localeCompare(type.name(b) || ""))
+    : [];
+  const choose = (record) => {
+    if (record.nextActionDate && record.nextActionDate !== date) setReplacing(record);
+    else onPick(type.kind, record);
+  };
+  const back = () => {
+    if (replacing) setReplacing(null);
+    else { setType(null); setQuery(""); }
+  };
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h3>Reminder for {dayLabel(date)}</h3>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="sheet-body">
+          {type && <button type="button" className="mini-btn pick-back" onClick={back}>‹ Back</button>}
+          {!type && (
+            <>
+              <p className="pick-question">What is this reminder for?</p>
+              {REMINDER_TYPES.map((t) => (
+                <button key={t.kind} type="button" className="pick-row" onClick={() => setType(t)}>
+                  <span className="pick-name">{t.label}</span>
+                  <span aria-hidden="true">›</span>
+                </button>
+              ))}
+            </>
+          )}
+          {type && !replacing && (
+            <>
+              <button type="button" className="voice-fill-trigger" onClick={() => onPick(type.kind, null)}>
+                + New {type.label.toLowerCase()}
+              </button>
+              <input
+                type="search"
+                className="search-box"
+                aria-label={`Search ${type.label.toLowerCase()}s`}
+                placeholder={`Or search existing ${type.label.toLowerCase()}s…`}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <div className="pick-list">
+                {matches.map((r) => (
+                  <button key={r.id} type="button" className="pick-row" onClick={() => choose(r)}>
+                    <span className="pick-name">{type.name(r) || "Untitled"}</span>
+                    {r.nextActionDate && <span className="pick-meta">Has reminder: {dayLabel(r.nextActionDate)}</span>}
+                  </button>
+                ))}
+              </div>
+              {matches.length === 0 && <p className="empty">No matching {type.label.toLowerCase()}s.</p>}
+              {type.hint && <p className="pick-hint">{type.hint}</p>}
+            </>
+          )}
+          {replacing && (
+            <>
+              <p className="pick-question">Replace the existing reminder?</p>
+              <div className="draft-banner calendar-note">
+                <strong>{type.name(replacing) || "Untitled"}</strong> already has a reminder on{" "}
+                <strong>{dayLabel(replacing.nextActionDate)}</strong>
+                {replacing.nextActionTime ? ` at ${replacing.nextActionTime}` : ""}
+                {replacing.nextAction ? `: “${replacing.nextAction}”` : "."}
+              </div>
+              <p className="pick-hint">
+                Each record holds one reminder. Saving a new one removes this one, and it won't be marked as done.
+                If you've already done it, close this and tap “Mark done” on it first.
+              </p>
+              <div className="pick-actions">
+                <button type="button" className="btn btn-ghost" onClick={() => setReplacing(null)}>Keep it</button>
+                <button type="button" className="btn btn-primary" onClick={() => onPick(type.kind, replacing)}>Replace it</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
   const [filterPartner, setFilterPartner] = useState("all");
   const [dayFilter, setDayFilter] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(monthKey());
+  const [addDate, setAddDate] = useState(null);
+  const addButtonRef = useRef(null);
+  useEffect(() => {
+    // On a phone the button sits just under the calendar, often below the fold.
+    if (dayFilter) addButtonRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [dayFilter]);
+  const startReminder = (kind, record) => {
+    setCalendarReminder({ kind, date: addDate });
+    setAddDate(null);
+    setProspectPrefill("");
+    setClientPrefill("");
+    setReferralPrefill("");
+    setTenderPrefill("");
+    // null opens a blank form; a record opens that record.
+    if (kind === "prospect") setOpenProspect(record);
+    else if (kind === "client") setOpenClient(record);
+    else if (kind === "tender") setOpenTender(record);
+    else if (kind === "referral") setOpenReferral(record);
+  };
   const withDiff = collectReminders(store)
     .filter((item) => filterPartner === "all" || item.ownerId === filterPartner)
     .map((item) => ({ ...item, diff: daysBetween(item.date, todayISO()) }))
@@ -6185,7 +6458,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
                     key={di}
                     type="button"
                     className={`cal-cell ${isToday ? "cal-cell-today" : ""} ${active ? "cal-cell-active" : ""}`}
-                    onClick={() => { setDayFilter(active ? null : date); setCalendarOpen(false); }}
+                    onClick={() => setDayFilter(active ? null : date)}
                   >
                     <span className="cal-cell-num">{Number(date.slice(-2))}</span>
                     {count > 0 && <span className={`cal-cell-count ${count >= 3 ? "cal-cell-count-hot" : ""}`}>{count}</span>}
@@ -6195,6 +6468,14 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
             </div>
           ))}
         </div>
+      )}
+      {dayFilter && dayFilter >= todayISO() && (
+        <button ref={addButtonRef} type="button" className="add-reminder-btn" onClick={() => setAddDate(dayFilter)}>
+          + Add reminder for {dayLabel(dayFilter)}
+        </button>
+      )}
+      {addDate && (
+        <AddReminderModal date={addDate} store={store} onPick={startReminder} onClose={() => setAddDate(null)} />
       )}
       {dayFilter && (
         <div className="filter-row">
@@ -7765,6 +8046,11 @@ export function Style() {
       .field select{ text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
       .field input:focus, .field select:focus, .field textarea:focus{ border-color:var(--gold); box-shadow:0 0 0 3px rgba(200,155,60,0.18); }
       .suggest-input-wrap{ position:relative; }
+      .search-select input{ width:100%; }
+      .search-select-list{ margin-top:4px; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 20px rgba(11,20,32,0.12); max-height:220px; overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; flex-shrink:0; }
+      .search-select-current{ background:var(--cream); font-weight:700; }
+      .search-select-clear{ color:var(--muted); font-weight:600; }
+      .search-select-empty{ margin:0; padding:10px 12px; font-size:13px; color:var(--muted); font-weight:400; }
       .suggest-dropdown{ position:absolute; top:calc(100% + 4px); left:0; right:0; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 8px 20px rgba(11,20,32,0.18); max-height:220px; overflow-y:auto; z-index:6; }
       .suggest-dropdown-row{ display:block; width:100%; text-align:left; padding:10px 12px; font-size:13.5px; color:var(--ink); background:none; border:none; border-bottom:1px solid var(--line); font-family:inherit; }
       .suggest-dropdown-row:last-child{ border-bottom:none; }
@@ -7817,6 +8103,17 @@ export function Style() {
       .settings-menu-label{ font-size:14px; font-weight:700; color:var(--navy); }
       .settings-menu-desc{ font-size:11.5px; color:var(--muted); }
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
+      .add-reminder-btn{ display:block; width:100%; margin-bottom:12px; padding:13px; border:none; border-radius:10px; background:var(--navy); color:#fff; font-family:inherit; font-size:14px; font-weight:700; scroll-margin-bottom:90px; }
+      .calendar-note{ display:block; line-height:1.45; }
+      .pick-question{ margin:0; font-weight:700; font-size:14px; }
+      .pick-back{ align-self:flex-start; }
+      .pick-list{ display:flex; flex-direction:column; gap:8px; }
+      .pick-row{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px 10px; width:100%; text-align:left; padding:13px 14px; background:var(--cream); border:1px solid var(--line); border-radius:10px; font-family:inherit; font-size:14px; color:var(--ink); }
+      .pick-name{ font-weight:700; min-width:0; overflow-wrap:anywhere; }
+      .pick-meta{ font-size:12px; color:var(--muted); }
+      .pick-hint{ margin:0; font-size:12px; color:var(--muted); line-height:1.5; }
+      .pick-actions{ display:flex; gap:10px; }
+      .pick-actions .btn-primary{ flex:1; }
       .cal-panel{ background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:14px; }
       .cal-weekday-row{ display:grid; grid-template-columns:repeat(7,1fr); text-align:center; font-size:10.5px; color:var(--muted); font-weight:700; margin-bottom:4px; }
       .cal-week{ display:grid; grid-template-columns:repeat(7,1fr); gap:4px; margin-bottom:4px; }
