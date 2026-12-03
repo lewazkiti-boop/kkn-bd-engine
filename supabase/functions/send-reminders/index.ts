@@ -35,7 +35,7 @@ async function config() {
   return row;
 }
 
-async function deliver(sub: any, cfg: any, message: { title: string; body: string; tag: string }, ttl: number): Promise<boolean> {
+async function deliver(sub: any, cfg: any, message: { title: string; body: string; tag: string; kind?: string; id?: string }, ttl: number): Promise<boolean> {
   try {
     const url = new URL(sub.endpoint);
     if (url.protocol !== "https:" || !PUSH_HOSTS.test(url.hostname)) return false;
@@ -83,7 +83,7 @@ async function run(cfg: any) {
         const claim = await db.from("push_sent").insert({ endpoint: sub.endpoint, reminder_key: alert.key });
         if (claim.error?.code === "23505") continue; // already sent
         must(claim);
-        if (await deliver(sub, cfg, { title: alert.title, body: alert.body, tag: alert.key }, alert.ttl)) sent += 1;
+        if (await deliver(sub, cfg, { title: alert.title, body: alert.body, tag: alert.key, kind: alert.kind, id: alert.id }, alert.ttl)) sent += 1;
         else await db.from("push_sent").delete().eq("endpoint", sub.endpoint).eq("reminder_key", alert.key);
       }
     } catch (error: any) {

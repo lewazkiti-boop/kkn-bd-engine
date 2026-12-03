@@ -16,15 +16,21 @@ self.addEventListener("push", (event) => {
       body: data.body || "Open Bideey to see your reminders.",
       tag: data.tag,
       icon: "/icon-192.png",
+      data: { kind: data.kind || "", id: data.id || "" },
     })
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const { kind, id } = event.notification.data || {};
+  const target = kind && id ? `/?open=${encodeURIComponent(`${kind}:${id}`)}` : "/?open=reminders";
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) =>
-      windows.length ? windows[0].focus() : self.clients.openWindow("/")
-    )
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      if (!windows.length) return self.clients.openWindow(target);
+      // App already running: tell it where to go (a reload would lose what's on screen).
+      windows[0].postMessage({ type: "open-reminder", kind, id });
+      return windows[0].focus();
+    })
   );
 });
