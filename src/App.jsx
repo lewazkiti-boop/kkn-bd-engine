@@ -5360,6 +5360,47 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   // reloads the page after the person comes back from another app they land exactly where they
   // were (the form's typed-in fields come back separately, via useFormDraft).
   const screenRestoredRef = useRef(false);
+  // A tapped reminder alert says exactly where to go, and overrides the remembered screen. It
+  // arrives either in the address (app was closed) or as a message from the service worker.
+  const [alertTarget, setAlertTarget] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const v = params.get("open");
+      if (!v) return null;
+      params.delete("open");
+      const qs = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
+      const [kind, ...rest] = v.split(":");
+      return { kind, id: rest.join(":") };
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return undefined;
+    const onMessage = (e) => {
+      if (e.data?.type === "open-reminder") setAlertTarget({ kind: e.data.kind || "reminders", id: e.data.id || "" });
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+  useEffect(() => {
+    if (!alertTarget || !store.ready || !me) return;
+    screenRestoredRef.current = true;
+    const { kind, id } = alertTarget;
+    setAlertTarget(null);
+    const k = kind === "retainer" ? "client" : kind;
+    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders" };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders };
+    const rec = tabs[k] ? (lists[k] || []).find((x) => x.id === id) : null;
+    // Close whatever is open, then show the record (or just the Reminders list if it's gone).
+    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined);
+    setCalendarReminder(null);
+    setNotifOpen(false);
+    if (!rec) { setTab("reminders"); return; }
+    setTab(tabs[k]);
+    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender })[k](rec);
+  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders]);
   useEffect(() => {
     if (screenRestoredRef.current || !store.ready || !me) return;
     screenRestoredRef.current = true;

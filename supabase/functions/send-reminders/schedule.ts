@@ -5,7 +5,7 @@ const HOUR_MS = 60 * 60 * 1000;
 
 type Rec = Record<string, any>;
 export type Reminder = { kind: string; id: string; title: string; action: string; date: string; time: string; ownerId: string };
-export type Alert = { key: string; title: string; body: string; ttl: number };
+export type Alert = { key: string; title: string; body: string; ttl: number; kind: string; id: string };
 
 // Mirrors collectReminders() in src/App.jsx.
 export function collectReminders(data: Record<string, any>): Reminder[] {
@@ -71,12 +71,12 @@ export function alertFor(item: Reminder, now: number, timeZone: string): Alert |
   if (!Number.isNaN(at) && now >= at - HOUR_MS && now < at) {
     const minutes = Math.max(1, Math.ceil((at - now) / 60000));
     const lead = minutes >= 59 ? "In 1 hour" : `In ${minutes} minute${minutes > 1 ? "s" : ""}`;
-    return { key: `${base}:hour`, title: `${lead} · ${item.time}`, body, ttl: Math.ceil((at - now) / 1000) };
+    return { key: `${base}:hour`, title: `${lead} · ${item.time}`, body, ttl: Math.ceil((at - now) / 1000), kind: item.kind, id: item.id };
   }
   const dayAlertFrom = zonedToUtc(previousDay(item.date), DAY_BEFORE_AT, timeZone);
   const dayAlertUntil = Number.isNaN(at) ? dayStart : Math.min(dayStart, at - HOUR_MS);
   if (now >= dayAlertFrom && now < dayAlertUntil) {
-    return { key: `${base}:day`, title: item.time ? `Tomorrow at ${item.time}` : "Due tomorrow", body, ttl: Math.ceil((dayAlertUntil - now) / 1000) };
+    return { key: `${base}:day`, title: item.time ? `Tomorrow at ${item.time}` : "Due tomorrow", body, ttl: Math.ceil((dayAlertUntil - now) / 1000), kind: item.kind, id: item.id };
   }
   return null;
 }
