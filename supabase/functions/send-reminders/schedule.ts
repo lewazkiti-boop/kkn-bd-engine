@@ -4,15 +4,19 @@ export const DAY_BEFORE_AT = "09:00"; // local time of the "tomorrow" alert
 const HOUR_MS = 60 * 60 * 1000;
 
 type Rec = Record<string, any>;
-export type Reminder = { kind: string; id: string; title: string; action: string; date: string; time: string; ownerId: string };
+export type Reminder = {
+  kind: string; id: string; title: string; action: string; date: string; time: string; ownerId: string;
+  // Events only: who is attending, and who else may see the event.
+  attendeeIds?: string[]; sharedWith?: string; sharedIds?: string[];
+};
 export type Alert = { key: string; title: string; body: string; ttl: number; kind: string; id: string };
 
 // Mirrors collectReminders() in src/App.jsx.
 export function collectReminders(data: Record<string, any>): Reminder[] {
   const list = (key: string): Rec[] => (Array.isArray(data[key]) ? data[key] : []);
   const items: Reminder[] = [];
-  const add = (kind: string, r: Rec, title: string, action: string, date: string, time: string) => {
-    if (date) items.push({ kind, id: r.id, title: title || "Untitled", action: action || "", date, time: time || "", ownerId: r.responsiblePartner || "" });
+  const add = (kind: string, r: Rec, title: string, action: string, date: string, time: string, extra: Partial<Reminder> = {}) => {
+    if (date) items.push({ kind, id: r.id, title: title || "Untitled", action: action || "", date, time: time || "", ownerId: r.responsiblePartner || "", ...extra });
   };
   list("kkn-prospects").forEach((p) => {
     if (!["won", "lost"].includes(p.status)) add("prospect", p, p.organization, p.nextAction, p.nextActionDate, p.nextActionTime);
@@ -28,15 +32,34 @@ export function collectReminders(data: Record<string, any>): Reminder[] {
     const name = r.institution?.trim() ? `${r.name} — ${r.institution.trim()}` : r.name;
     add("referral", r, name, r.nextAction, r.nextActionDate, r.nextActionTime);
   });
+  // Mirrors the event rules in collectReminders() in src/App.jsx.
+  list("kkn-events").forEach((e) => {
+    const extra = { ownerId: e.ownerId || "", attendeeIds: e.attendeeIds || [], sharedWith: e.sharedWith || "private", sharedIds: e.sharedIds || [] };
+    if (!["Attended", "Skipped"].includes(e.status)) {
+      add("event", e, e.title, [e.role || "Attending", e.venue].filter(Boolean).join(" · "), e.startDate, e.startTime, extra);
+    }
+    if (e.status === "Considering" && e.registerBy) add("eventregister", e, e.title, "Register by today's deadline", e.registerBy, "", extra);
+    if (e.followUpDate && !e.followUpDone && e.status !== "Skipped") {
+      add("eventfollow", e, e.title, e.followUpAction || "Follow up with contacts from this event", e.followUpDate, "", extra);
+    }
+  });
   return items;
 }
 
 // "mine" = records assigned to me (including a duplicate partner entry with my exact name) or to nobody.
 export function belongsTo(item: Reminder, scope: string, partnerId: string, partners: Rec[]): boolean {
-  if (scope === "all" || !item.ownerId || item.ownerId === partnerId) return true;
   const nameOf = (id: string) => (partners.find((p) => p.id === id)?.name || "").trim().toLowerCase();
-  const mine = nameOf(partnerId);
-  return mine !== "" && nameOf(item.ownerId) === mine;
+  const same = (id: string) => id === partnerId || (nameOf(partnerId) !== "" && nameOf(id) === nameOf(partnerId));
+  if (item.sharedWith !== undefined) {
+    // An event: alerts go to its owner and attendees. "All partners' reminders" widens that only to
+    // events the owner chose to share — a private event never reaches anyone else.
+    if (!item.ownerId) return true;
+    const involved = same(item.ownerId) || (item.attendeeIds || []).some(same);
+    if (scope !== "all") return involved;
+    return involved || item.sharedWith === "all" || (item.sharedWith === "chosen" && (item.sharedIds || []).some(same));
+  }
+  if (scope === "all" || !item.ownerId || item.ownerId === partnerId) return true;
+  return same(item.ownerId);
 }
 
 function offsetMs(instant: number, timeZone: string): number {

@@ -1043,6 +1043,7 @@ function useStorage(activeFirmId) {
   const [tenders, setTenders] = useState([]);
   const [vault, setVault] = useState({});
   const [clients, setClients] = useState([]);
+  const [events, setEvents] = useState([]);
   const [error, setError] = useState(null);
   // Personal (per-device) "have I opened this since it last changed" maps — power the update badges.
   const [seenProspects, setSeenProspects] = useState({});
@@ -1086,7 +1087,7 @@ function useStorage(activeFirmId) {
         const defaultCosts = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.defaultCost]));
         const defaultTargets = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.target]));
         const defaultPartners = activeFirmId === "demo" ? DEMO_PARTNERS : activeFirmId === DEFAULT_FIRM_ID ? DEFAULT_PARTNERS : [];
-        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh] = await Promise.all([
+        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev] = await Promise.all([
           safe("kkn-partners", defaultPartners),
           safe("kkn-prospects", []),
           safe("kkn-referrals", []),
@@ -1108,12 +1109,14 @@ function useStorage(activeFirmId) {
           safe("kkn-next-action-templates", DEFAULT_NEXT_ACTION_TEMPLATES),
           safe("kkn-resource-people", []),
           safe("kkn-demo-helper-state", {}),
+          safe("kkn-events", []),
         ]);
         setPartners(pt);
         setProspects(pr);
         setReferrals(rf);
         setActivity(ac);
         setTenders(td);
+        setEvents(Array.isArray(ev) ? ev : []);
         setVault(vl);
         // Backfills any won prospect that's missing a matching client — covers historical data
         // saved before this rule existed, on top of the live path in saveProspect that already
@@ -1160,6 +1163,7 @@ function useStorage(activeFirmId) {
       referrals,
       activity,
       tenders,
+      events,
       vault,
       clients,
       seenProspects,
@@ -1428,6 +1432,18 @@ function useStorage(activeFirmId) {
         setTenders(next);
         persist("kkn-tenders", next);
       },
+      saveEvent: (record) => {
+        const e = { firmId: record.firmId || activeFirmId, ...record };
+        const exists = events.some((x) => x.id === e.id);
+        const next = exists ? events.map((x) => (x.id === e.id ? e : x)) : [...events, e];
+        setEvents(next);
+        persist("kkn-events", next);
+      },
+      deleteEvent: (id) => {
+        const next = events.filter((x) => x.id !== id);
+        setEvents(next);
+        persist("kkn-events", next);
+      },
       deleteTender: (id) => {
         const next = tenders.filter((x) => x.id !== id);
         setTenders(next);
@@ -1490,6 +1506,8 @@ function useStorage(activeFirmId) {
         ]);
       },
       clearAllData: async () => {
+        setEvents([]);
+        persist("kkn-events", []);
         setReferrals([]);
         setClients([]);
         setTenders([]);
@@ -1534,6 +1552,11 @@ function useStorage(activeFirmId) {
         ]);
       },
       restoreDataSnapshot: async (snapshot = {}) => {
+        // Snapshots taken before events existed don't carry them — keep the current ones.
+        if (Array.isArray(snapshot.events)) {
+          setEvents(snapshot.events);
+          persist("kkn-events", snapshot.events);
+        }
         const nextReferrals = snapshot.referrals || [];
         const nextClients = snapshot.clients || [];
         const nextTenders = snapshot.tenders || [];
@@ -1556,7 +1579,7 @@ function useStorage(activeFirmId) {
         ]);
       },
     }),
-    [partners, prospects, referrals, activity, tenders, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
+    [partners, prospects, referrals, activity, tenders, events, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
   );
 
   return { ready, error, ...api };
@@ -1884,7 +1907,7 @@ function ReminderCard({ item, ownerName, kindLabel, onOpen, onMarkDone, onResche
   const [rescheduling, setRescheduling] = useState(false);
   const [newDate, setNewDate] = useState(item.date);
   const [newTime, setNewTime] = useState(item.time);
-  const timed = item.kind !== "retainer";
+  const timed = !["retainer", "eventregister", "eventfollow"].includes(item.kind);
 
   return (
     <div className="card reminder-card" onClick={rescheduling ? undefined : onOpen}>
@@ -1939,8 +1962,41 @@ function ReminderCard({ item, ownerName, kindLabel, onOpen, onMarkDone, onResche
 // stage. A lost or withdrawn empanelment application has truly concluded, same as a lost tender.
 const tenderNeedsReminders = (t) => t.stage !== "result" || (t.kind === "empanelment" && t.outcome === "Won");
 
-function collectReminders(store) {
+const EVENT_TYPES = ["Conference", "Panel / talk", "Networking", "Webinar", "Court / institutional", "Social", "Other"];
+const EVENT_ROLES = ["Attending", "Speaking", "Hosting", "Exhibiting"];
+const EVENT_STATUSES = ["Considering", "Registered", "Confirmed", "Attended", "Skipped"];
+const eventEnd = (e) => e.endDate || e.startDate;
+// Everyone in the firm can reach the data store, so "private" is a courtesy of the app, not a lock:
+// it hides an event from other partners' lists, calendars and alerts.
+const eventVisibleTo = (e, me) =>
+  !e.ownerId || e.ownerId === me || (e.attendeeIds || []).includes(me) ||
+  e.sharedWith === "all" || (e.sharedWith === "chosen" && (e.sharedIds || []).includes(me));
+const canEditEvent = (e, me) => !e.ownerId || e.ownerId === me;
+const eventNeedsDebrief = (e) =>
+  e.status !== "Skipped" && eventEnd(e) < todayISO() && (e.status !== "Attended" || (!e.outcomesAchieved && !e.followUpDate));
+const eventWhen = (e) =>
+  `${dayLabel(e.startDate)}${e.endDate && e.endDate !== e.startDate ? ` – ${dayLabel(e.endDate)}` : ""}${e.startTime ? ` · ${e.startTime}` : ""}`;
+const eventLeads = (e, prospects) => {
+  const mine = (prospects || []).filter((p) => p.source === "Event" && p.sourceDetailId === e.id);
+  const won = mine.filter((p) => p.status === "won");
+  return { leads: mine.length, won: won.length, wonValue: won.reduce((a, p) => a + effectiveDealValue(p), 0) };
+};
+
+function collectReminders(store, me) {
   const items = [];
+  (store.events || []).forEach((e) => {
+    if (!e.startDate || !eventVisibleTo(e, me)) return;
+    const base = { id: e.id, title: e.title, ownerId: e.ownerId || null, ref: e };
+    if (!["Attended", "Skipped"].includes(e.status)) {
+      items.push({ ...base, kind: "event", action: [e.role || "Attending", e.venue].filter(Boolean).join(" · "), date: e.startDate, time: e.startTime || "" });
+    }
+    if (e.status === "Considering" && e.registerBy) {
+      items.push({ ...base, kind: "eventregister", action: "Register by today's deadline", date: e.registerBy, time: "" });
+    }
+    if (e.followUpDate && !e.followUpDone && e.status !== "Skipped") {
+      items.push({ ...base, kind: "eventfollow", action: e.followUpAction || "Follow up with contacts from this event", date: e.followUpDate, time: "" });
+    }
+  });
   store.prospects.forEach((p) => {
     if (p.nextActionDate && !["won", "lost"].includes(p.status)) {
       items.push({ kind: "prospect", id: p.id, title: p.organization, action: p.nextAction, date: p.nextActionDate, time: p.nextActionTime || "", ownerId: p.responsiblePartner, ref: p });
@@ -2605,6 +2661,9 @@ function fingerprint(value) {
 // Moving an existing reminder to a new date starts the next action afresh. A brand-new record
 // defaults to the person adding it, so it counts towards their own reminder alerts.
 function calendarSeed(reminder, item, partners, me) {
+  if (reminder.kind === "event") {
+    return { startDate: reminder.date, ...(item ? {} : { ownerId: partners.some((p) => p.id === me) ? me : partners[0]?.id || "" }) };
+  }
   const seed = { nextActionDate: reminder.date };
   if (!item) {
     seed.nextActionTime = "";
@@ -2630,7 +2689,7 @@ function CalendarReminderNote({ reminder, existing }) {
   if (!reminder) return null;
   return (
     <div ref={ref} className="draft-banner calendar-note" role="status">
-      📅 Reminder for {dayLabel(reminder.date)}. Add the time and next action, then save.
+      📅 Reminder for {dayLabel(reminder.date)}. {reminder.kind === "event" ? "Add the details, then save." : "Add the time and next action, then save."}
     </div>
   );
 }
@@ -2680,7 +2739,7 @@ function DraftBanner({ draft }) {
   );
 }
 
-function ProspectModal({ prospect, partners, referrals, clients, prospects, tenders, activity, practices, sectors, occupations, organizations, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillOrg, onSave, onDelete, onClose, markSeen, getDayLoad, reminder }) {
+function ProspectModal({ prospect, partners, referrals, clients, prospects, tenders, activity, practices, sectors, occupations, organizations, positions, nextActionSuggestions, permissions = ROLE_PERMISSIONS.partner, me, prefillOrg, onSave, onDelete, onClose, markSeen, getDayLoad, reminder, events, eventSeed }) {
   const [f, setF, draft] = useFormDraft("prospect", prospect, () => (
     prospect
       ? {
@@ -2705,13 +2764,13 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
           opportunity: "",
           estimatedFee: "",
           agreedValue: "",
-          source: prefillOrg ? "Logged activity" : "",
-          sourceDetailId: "",
+          source: eventSeed ? "Event" : prefillOrg ? "Logged activity" : "",
+          sourceDetailId: eventSeed?.id || "",
           relationshipStrength: "Warm",
           lastContact: todayISO(),
           nextAction: "",
           nextActionDate: "",
-          responsiblePartner: partners[0]?.id || "",
+          responsiblePartner: (eventSeed && partners.some((p) => p.id === me) ? me : partners[0]?.id) || "",
           probability: 25,
           status: "target",
           archived: false,
@@ -2733,6 +2792,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
     Referral: { fieldLabel: "Which referral partner?", list: referrals || [], getLabel: (r) => referralDisplayName(r) },
     "Partner introduction": { fieldLabel: "Which partner?", list: partners || [], getLabel: (p) => p.name },
     "Existing client": { fieldLabel: "Which client?", list: clients || [], getLabel: (c) => c.name },
+    Event: { fieldLabel: "Which event?", list: events || [], getLabel: (e) => e.title },
     Tender: { fieldLabel: "Which tender?", list: tenders || [], getLabel: (t) => t.title },
   };
   const linkedSourceConfig = LINKED_SOURCES[f.source];
@@ -3173,7 +3233,254 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
   );
 }
 
-function ReferralModal({ item, prefillName, partners, practices, referralTypes, nextActionSuggestions, me, onSave, onDelete, onClose, markSeen, getDayLoad, reminder }) {
+function EventCard({ e, partners, prospects, me, seeAmounts, onOpen }) {
+  const owner = partners.find((p) => p.id === e.ownerId);
+  const { leads, wonValue } = eventLeads(e, prospects);
+  const mine = canEditEvent(e, me);
+  return (
+    <button className="card" onClick={() => onOpen(e)}>
+      <div className="card-top">
+        <span className="org">{e.title || "Untitled event"}</span>
+        <span className="fee">{eventWhen(e)}</span>
+      </div>
+      {e.venue && <p className="reminder-action">📍 {e.venue}</p>}
+      <div className="card-meta">
+        {e.type && <Pill>{e.type}</Pill>}
+        <Pill tone="owner">{e.role || "Attending"}</Pill>
+        <Pill>{e.status || "Considering"}</Pill>
+        {owner && <Pill tone="owner">{mine ? owner.name : `Shared by ${owner.name}`}</Pill>}
+        {mine && e.sharedWith && e.sharedWith !== "private" && <Pill>Shared</Pill>}
+        {leads > 0 && <Pill>{leads} lead{leads > 1 ? "s" : ""}{seeAmounts && wonValue ? ` · won ${fmtKES(wonValue)}` : ""}</Pill>}
+        {seeAmounts && e.cost !== "" && e.cost != null && Number(e.cost) > 0 && <Pill>Cost {fmtKES(e.cost)}</Pill>}
+      </div>
+      {eventNeedsDebrief(e) && <div className="flags"><span className="flag flag-amber">Needs debrief</span></div>}
+    </button>
+  );
+}
+
+function EventModal({ event, partners, prospects, clients, referrals, me, permissions = ROLE_PERMISSIONS.partner, reminder, onSave, onDelete, onClose, onAddProspect, onAddReferral, getDayLoad }) {
+  const myDefaultOwner = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
+  const blank = () => ({
+    id: uid(), title: "", type: EVENT_TYPES[0], startDate: "", startTime: "", endDate: "", venue: "", link: "",
+    role: EVENT_ROLES[0], status: EVENT_STATUSES[0], registerBy: "", cost: "", outcomesSought: "", peopleToMeet: [],
+    ownerId: myDefaultOwner, attendeeIds: [], sharedWith: "private", sharedIds: [], notes: "",
+    outcomesAchieved: "", contactsMade: "", followUpDate: "", followUpAction: "", followUpDone: false,
+  });
+  const [f, setF, draft] = useFormDraft("event", event, () => (event ? { ...blank(), ...event } : blank()), reminder, partners, me);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const [saveError, setSaveError] = useState("");
+  const [meetKind, setMeetKind] = useState("prospect");
+  const readOnly = Boolean(event) && !canEditEvent(event, me);
+  const toggleId = (key, id) => {
+    const cur = f[key] || [];
+    setF({ ...f, [key]: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
+  };
+  const people = {
+    prospect: { label: "Prospect", list: prospects || [], pickable: (prospects || []).filter((p) => !["won", "lost"].includes(p.status)), name: (p) => p.organization },
+    client: { label: "Client", list: clients || [], pickable: clients || [], name: (c) => c.name },
+    referral: { label: "Referral partner", list: referrals || [], pickable: referrals || [], name: referralDisplayName },
+  };
+  const personName = (pm) => {
+    const src = people[pm.kind];
+    const rec = src?.list.find((x) => x.id === pm.id);
+    return rec ? src.name(rec) : "(removed)";
+  };
+  const addPerson = (id) => {
+    if (!id || (f.peopleToMeet || []).some((x) => x.kind === meetKind && x.id === id)) return;
+    setF({ ...f, peopleToMeet: [...(f.peopleToMeet || []), { kind: meetKind, id }] });
+  };
+  const { leads, won, wonValue } = event ? eventLeads(event, prospects) : { leads: 0, won: 0, wonValue: 0 };
+  const showDebrief = Boolean(event) && (f.status === "Attended" || (f.startDate && eventEnd(f) <= todayISO()));
+  const others = partners.filter((p) => p.id !== f.ownerId);
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h3>{!event ? "New event" : readOnly ? "Event" : "Edit event"}</h3>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">✕</button>
+        </div>
+        <div className="sheet-body">
+          <DraftBanner draft={draft} />
+          <CalendarReminderNote reminder={reminder} existing={Boolean(event)} />
+          {readOnly && (
+            <div className="draft-banner calendar-note" role="status">
+              Shared with you by {partners.find((p) => p.id === event.ownerId)?.name || "a partner"}. Only they can edit it.
+            </div>
+          )}
+          <fieldset className="plain-fieldset" disabled={readOnly}>
+            <Field label="Event">
+              <input value={f.title} onChange={set("title")} placeholder="East Africa Law Society conference" />
+            </Field>
+            <div className="row2">
+              <Field label="Type">
+                <select value={f.type} onChange={set("type")}>
+                  {optionsWithLegacy(EVENT_TYPES, f.type).map((x) => <option key={x}>{x}</option>)}
+                </select>
+              </Field>
+              <Field label="My role">
+                <select value={f.role} onChange={set("role")}>
+                  {EVENT_ROLES.map((x) => <option key={x}>{x}</option>)}
+                </select>
+              </Field>
+            </div>
+            <div className="row2">
+              <div className="date-time-col">
+                <Field label="Starts">
+                  <input type="date" value={f.startDate} onChange={set("startDate")} />
+                  <DayLoadNote getDayLoad={getDayLoad} date={f.startDate} excludeId={f.id} />
+                </Field>
+                <Field label="Start time (optional)">
+                  <input type="time" value={f.startTime || ""} onChange={set("startTime")} disabled={!f.startDate} />
+                </Field>
+              </div>
+              <Field label="Ends (if more than one day)">
+                <input type="date" value={f.endDate || ""} min={f.startDate || undefined} onChange={set("endDate")} />
+              </Field>
+            </div>
+            <Field label="Venue">
+              <input value={f.venue} onChange={set("venue")} placeholder="Zanzibar Beach Resort / Teams" />
+            </Field>
+            <Field label="Link (optional)">
+              <input type="url" value={f.link} onChange={set("link")} placeholder="https://" />
+            </Field>
+            <div className="row2">
+              <Field label="Status">
+                <select value={f.status} onChange={set("status")}>
+                  {EVENT_STATUSES.map((x) => <option key={x}>{x}</option>)}
+                </select>
+              </Field>
+              <Field label="Register by (optional)">
+                <input type="date" value={f.registerBy || ""} onChange={set("registerBy")} />
+              </Field>
+            </div>
+            {permissions.seeAmounts && (
+              <Field label="Cost (KES — 0 if free)">
+                <input type="number" inputMode="decimal" min="0" value={f.cost} onChange={set("cost")} placeholder="0" />
+              </Field>
+            )}
+            <VoiceField label="Outcomes I'm seeking" value={f.outcomesSought} onChange={set("outcomesSought")} textarea rows={3} placeholder="Meet three county procurement officers" />
+            <div className="field">
+              <span>People to meet</span>
+              {(f.peopleToMeet || []).length > 0 && (
+                <div className="tag-picker">
+                  {f.peopleToMeet.map((pm) => (
+                    <button key={`${pm.kind}-${pm.id}`} type="button" className="tag-chip tag-chip-active" onClick={() => setF({ ...f, peopleToMeet: f.peopleToMeet.filter((x) => x !== pm) })} aria-label={`Remove ${personName(pm)}`}>
+                      {personName(pm)} ✕
+                    </button>
+                  ))}
+                </div>
+              )}
+              <select value={meetKind} onChange={(e) => setMeetKind(e.target.value)} aria-label="Kind of person">
+                {Object.entries(people).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
+              <SearchSelect key={`${meetKind}-${(f.peopleToMeet || []).length}`} ariaLabel="Add person to meet" value="" onChange={addPerson} items={people[meetKind].pickable} getLabel={people[meetKind].name} />
+            </div>
+            <div className="row2">
+              <Field label="Responsible partner">
+                <select value={f.ownerId} onChange={set("ownerId")}>
+                  {partners.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Who can see this">
+                <select value={f.sharedWith} onChange={set("sharedWith")}>
+                  <option value="private">Only me and attendees</option>
+                  <option value="all">All partners</option>
+                  <option value="chosen">Chosen partners</option>
+                </select>
+              </Field>
+            </div>
+            {others.length > 0 && (
+              <div className="field">
+                <span>Also attending (they get alerts)</span>
+                <div className="tag-picker">
+                  {others.map((p) => {
+                    const active = (f.attendeeIds || []).includes(p.id);
+                    return <button key={p.id} type="button" className={`tag-chip ${active ? "tag-chip-active" : ""}`} onClick={() => toggleId("attendeeIds", p.id)}>{p.name}</button>;
+                  })}
+                </div>
+              </div>
+            )}
+            {f.sharedWith === "chosen" && others.length > 0 && (
+              <div className="field">
+                <span>Visible to</span>
+                <div className="tag-picker">
+                  {others.map((p) => {
+                    const active = (f.sharedIds || []).includes(p.id);
+                    return <button key={p.id} type="button" className={`tag-chip ${active ? "tag-chip-active" : ""}`} onClick={() => toggleId("sharedIds", p.id)}>{p.name}</button>;
+                  })}
+                </div>
+              </div>
+            )}
+            <VoiceField label="Notes" value={f.notes} onChange={set("notes")} textarea rows={3} placeholder="Dress code, who's going, parking…" />
+            {showDebrief && (
+              <>
+                <div className="debrief-head">Debrief</div>
+                {permissions.seeAmounts && leads > 0 && (
+                  <p className="pick-hint">
+                    {leads} lead{leads > 1 ? "s" : ""} from this event · {won} won{wonValue ? ` (${fmtKES(wonValue)})` : ""}
+                  </p>
+                )}
+                <VoiceField label="What came out of it" value={f.outcomesAchieved} onChange={set("outcomesAchieved")} textarea rows={3} placeholder="Two warm leads, one referral partner…" />
+                <VoiceField label="Who I met" value={f.contactsMade} onChange={set("contactsMade")} textarea rows={2} placeholder="Names and organisations" />
+                <div className="row2">
+                  <Field label="Follow up by">
+                    <input type="date" value={f.followUpDate || ""} onChange={set("followUpDate")} />
+                  </Field>
+                  <Field label="Follow-up plan">
+                    <input value={f.followUpAction || ""} onChange={set("followUpAction")} placeholder="Send capability statement" />
+                  </Field>
+                </div>
+                {!readOnly && (
+                  <div className="pick-actions">
+                    <button type="button" className="btn btn-ghost" onClick={() => onAddProspect(event)}>+ Prospect from this event</button>
+                    <button type="button" className="btn btn-ghost" onClick={() => onAddReferral(event)}>+ Referral partner</button>
+                  </div>
+                )}
+              </>
+            )}
+          </fieldset>
+        </div>
+        {!readOnly && (
+          <div className="sheet-actions">
+            {saveError && <p className="save-error">⚠️ {saveError}</p>}
+            {event && (
+              <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => { onDelete(f.id); draft.clearDraft(); onClose(); }}>
+                Delete
+              </ConfirmButton>
+            )}
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                if (!f.title.trim()) return setSaveError("Give the event a name before saving.");
+                if (!f.startDate) return setSaveError("Pick the date the event starts.");
+                if (f.endDate && f.endDate < f.startDate) return setSaveError("The end date can't be before the start date.");
+                const cost = f.cost === "" || f.cost == null ? "" : Number(f.cost);
+                if (cost !== "" && (Number.isNaN(cost) || cost < 0)) return setSaveError("Cost should be a number, or 0 if the event is free.");
+                setSaveError("");
+                onSave({
+                  ...f,
+                  title: f.title.trim(),
+                  cost,
+                  startTime: f.startTime || "",
+                  attendeeIds: (f.attendeeIds || []).filter((id) => id !== f.ownerId),
+                  sharedIds: f.sharedWith === "chosen" ? (f.sharedIds || []) : [],
+                  followUpDone: f.followUpDate && f.followUpDate !== event?.followUpDate ? false : Boolean(f.followUpDone),
+                });
+                draft.clearDraft();
+                onClose();
+              }}
+            >
+              {event ? "Update event" : "Save event"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ReferralModal({ eventSeed, item, prefillName, partners, practices, referralTypes, nextActionSuggestions, me, onSave, onDelete, onClose, markSeen, getDayLoad, reminder }) {
   // practiceFed used to be a single free-text string ("Tax / Corporate") — treat that as a legacy
   // value and split it into tags on open, rather than losing it or forcing a re-entry.
   const normalizePracticeFed = (val) => {
@@ -3199,14 +3506,14 @@ function ReferralModal({ item, prefillName, partners, practices, referralTypes, 
           institution: "",
           type: "",
           practiceFed: [],
-          responsiblePartner: partners[0]?.id || "",
+          responsiblePartner: (eventSeed && partners.some((p) => p.id === me) ? me : partners[0]?.id) || "",
           phone: "",
           email: "",
           lastContact: todayISO(),
           nextAction: "",
           nextActionDate: "",
           notes: "",
-          notesHistory: [],
+          notesHistory: eventSeed ? [{ text: `Met at ${eventSeed.title}`, date: todayISO(), partnerId: me }] : [],
         }
   ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -5075,6 +5382,9 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [openProspect, setOpenProspect] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openReferral, setOpenReferral] = useState(undefined);
   const [openTender, setOpenTender] = useState(undefined);
+  const [openEvent, setOpenEvent] = useState(undefined); // undefined=closed, null=new, obj=edit
+  const [eventSeed, setEventSeed] = useState(null); // event a new prospect/referral is being created from
+  const [searchEvents, setSearchEvents] = useState("");
   const [openClient, setOpenClient] = useState(undefined);
   const [importProspectsOpen, setImportProspectsOpen] = useState(false);
   const [importClientsOpen, setImportClientsOpen] = useState(false);
@@ -5243,6 +5553,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     referrals: store.referrals,
     clients: store.clients,
     tenders: store.tenders,
+    events: store.events,
     vault: store.vault,
     activity: store.activity,
   });
@@ -5389,18 +5700,18 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     screenRestoredRef.current = true;
     const { kind, id } = alertTarget;
     setAlertTarget(null);
-    const k = kind === "retainer" ? "client" : kind;
-    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders" };
-    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders };
+    const k = kind === "retainer" ? "client" : kind.startsWith("event") ? "event" : kind;
+    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events" };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events };
     const rec = tabs[k] ? (lists[k] || []).find((x) => x.id === id) : null;
     // Close whatever is open, then show the record (or just the Reminders list if it's gone).
-    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined);
+    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined);
     setCalendarReminder(null);
     setNotifOpen(false);
     if (!rec) { setTab("reminders"); return; }
     setTab(tabs[k]);
-    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender })[k](rec);
-  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders]);
+    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent })[k](rec);
+  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events]);
   useEffect(() => {
     if (screenRestoredRef.current || !store.ready || !me) return;
     screenRestoredRef.current = true;
@@ -5409,8 +5720,8 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     if (saved.tab) setTab(saved.tab);
     const o = saved.open;
     if (!o) return;
-    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders };
-    const openers = { prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events };
+    const openers = { prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent };
     if (!openers[o.kind]) return;
     if (o.id == null) {
       openers[o.kind](null);
@@ -5418,14 +5729,14 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
       const rec = (lists[o.kind] || []).find((x) => x.id === o.id);
       if (rec) openers[o.kind](rec);
     }
-  }, [store.ready, me, store.prospects, store.clients, store.referrals, store.tenders]);
+  }, [store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events]);
   useEffect(() => {
     if (!screenRestoredRef.current) return;
     const openFor = (kind, value) => (value === undefined ? null : { kind, id: value?.id ?? null });
     const open =
-      openFor("prospect", openProspect) || openFor("client", openClient) || openFor("referral", openReferral) || openFor("tender", openTender);
+      openFor("prospect", openProspect) || openFor("client", openClient) || openFor("referral", openReferral) || openFor("tender", openTender) || openFor("event", openEvent);
     deviceState.set("screen", { tab, open });
-  }, [tab, openProspect, openClient, openReferral, openTender]);
+  }, [tab, openProspect, openClient, openReferral, openTender, openEvent]);
   // Signing out deliberately clears this device's drafts and remembered screen, so the next
   // person to use a shared phone or laptop doesn't see half-typed client details.
   const handleSignOut = async () => {
@@ -5497,13 +5808,13 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     };
   });
 
-  const overdueCount = collectReminders(store).filter((item) => daysBetween(item.date, todayISO()) > 0).length;
+  const overdueCount = collectReminders(store, me).filter((item) => daysBetween(item.date, todayISO()) > 0).length;
   const feed = computeUnseenFeed(store);
   // How many other open next-actions (across every record type) already fall on a given date —
   // shown right where a next-action date gets picked, so a day doesn't quietly stack up unnoticed.
   const getDayLoad = (date, excludeId) => {
     if (!date) return 0;
-    return collectReminders(store).filter((item) => item.date === date && item.id !== excludeId).length;
+    return collectReminders(store, me).filter((item) => item.date === date && item.id !== excludeId).length;
   };
   const openFromFeed = {
     prospect: (p) => { setTab("pipeline"); setOpenProspect(p); setNotifOpen(false); },
@@ -5593,6 +5904,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           ["tenders", "Tenders", 0],
           ["clients", "Clients", 0],
           ["referrals", "Referrals", 0],
+          ["events", "Events", 0],
           ["scorecard", "Scorecard", 0],
           ["insights", "Insights", 0],
         ]
@@ -5618,6 +5930,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           setReferralPrefill={setReferralPrefill}
           setTenderPrefill={setTenderPrefill}
           setCalendarReminder={setCalendarReminder}
+          setOpenEvent={setOpenEvent}
         />
       )}
 
@@ -6017,6 +6330,47 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         );
       })()}
 
+      {tab === "events" && (() => {
+        const today = todayISO();
+        const visible = (store.events || [])
+          .filter((e) => eventVisibleTo(e, me))
+          .filter((e) => matchesSearch(searchEvents, [e.title, e.venue, e.type, e.outcomesSought]));
+        const upcoming = visible.filter((e) => eventEnd(e) >= today).sort((a, b) => `${a.startDate} ${a.startTime || ""}`.localeCompare(`${b.startDate} ${b.startTime || ""}`));
+        const past = visible.filter((e) => eventEnd(e) < today).sort((a, b) => (b.startDate || "").localeCompare(a.startDate || ""));
+        const needDebrief = past.filter(eventNeedsDebrief).length;
+        const totalCost = visible.filter((e) => canEditEvent(e, me)).reduce((a, e) => a + (Number(e.cost) || 0), 0);
+        const card = (e) => (
+          <EventCard key={e.id} e={e} partners={store.partners} prospects={store.prospects} me={me} seeAmounts={myPermissions.seeAmounts} onOpen={setOpenEvent} />
+        );
+        return (
+        <main className="content">
+          <p className="section-intro">
+            Events you plan to attend, speak at or host — with the outcomes you're after, and what actually came of them.
+          </p>
+          <SearchBox value={searchEvents} onChange={setSearchEvents} placeholder="Search event, venue, type…" />
+          <div className="filter-row">
+            <span className="list-count">{upcoming.length} upcoming</span>
+            {needDebrief > 0 && <span className="overdue-banner">{needDebrief} to debrief</span>}
+            {myPermissions.seeAmounts && totalCost > 0 && <span className="list-count">Spent {fmtKES(totalCost)}</span>}
+          </div>
+          {(store.events || []).length === 0 && <p className="empty">No events yet. Add one so it shows up in your reminders and calendar.</p>}
+          {upcoming.length > 0 && (
+            <section className="stage-group">
+              <div className="stage-head"><span>Upcoming</span><span className="stage-count">{upcoming.length}</span></div>
+              <div className="card-list">{upcoming.map(card)}</div>
+            </section>
+          )}
+          {past.length > 0 && (
+            <section className="stage-group">
+              <div className="stage-head"><span>Past</span><span className="stage-count">{past.length}</span></div>
+              <div className="card-list">{past.map(card)}</div>
+            </section>
+          )}
+          <button className="fab" onClick={() => { setCalendarReminder(null); setOpenEvent(null); }}>+ New event</button>
+        </main>
+        );
+      })()}
+
       {tab === "scorecard" && (
         <Scorecard
           store={store}
@@ -6065,9 +6419,11 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           permissions={myPermissions}
           me={me}
           prefillOrg={prospectPrefill}
+          events={store.events}
+          eventSeed={eventSeed}
           onSave={store.saveProspect}
           onDelete={store.deleteProspect}
-          onClose={() => { setCalendarReminder(null); setOpenProspect(undefined); setProspectPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenProspect(undefined); setProspectPrefill(""); setEventSeed(null); }}
           markSeen={store.markProspectSeen}
           getDayLoad={getDayLoad}
         />
@@ -6121,8 +6477,28 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         />
       )}
 
+      {openEvent !== undefined && (
+        <EventModal
+          reminder={reminderFor("event")}
+          event={openEvent}
+          partners={store.partners}
+          prospects={store.prospects}
+          clients={store.clients}
+          referrals={store.referrals}
+          me={me}
+          permissions={myPermissions}
+          onSave={store.saveEvent}
+          onDelete={store.deleteEvent}
+          onClose={() => { setCalendarReminder(null); setOpenEvent(undefined); }}
+          onAddProspect={(ev) => { setCalendarReminder(null); setOpenEvent(undefined); setProspectPrefill(""); setEventSeed({ id: ev.id, title: ev.title }); setTab("pipeline"); setOpenProspect(null); }}
+          onAddReferral={(ev) => { setCalendarReminder(null); setOpenEvent(undefined); setReferralPrefill(""); setEventSeed({ id: ev.id, title: ev.title }); setTab("referrals"); setOpenReferral(null); }}
+          getDayLoad={getDayLoad}
+        />
+      )}
+
       {openReferral !== undefined && (
         <ReferralModal
+          eventSeed={eventSeed}
           reminder={reminderFor("referral")}
           item={openReferral}
           prefillName={referralPrefill}
@@ -6133,7 +6509,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           me={me}
           onSave={store.saveReferral}
           onDelete={store.deleteReferral}
-          onClose={() => { setCalendarReminder(null); setOpenReferral(undefined); setReferralPrefill(""); }}
+          onClose={() => { setCalendarReminder(null); setOpenReferral(undefined); setReferralPrefill(""); setEventSeed(null); }}
           markSeen={store.markReferralSeen}
           getDayLoad={getDayLoad}
         />
@@ -6243,7 +6619,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   );
 }
 
-const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", retainer: "Retainer" };
+const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", retainer: "Retainer", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
 
 const REMINDER_TYPES = [
   { kind: "client", label: "Client", records: (store) => store.clients, name: (c) => c.name },
@@ -6255,6 +6631,7 @@ const REMINDER_TYPES = [
     name: (p) => p.organization,
     hint: "Won, lost and archived prospects aren't listed.",
   },
+  { kind: "event", label: "Event", records: () => [], name: (e) => e.title, newOnly: true },
   {
     kind: "tender",
     label: "Tender",
@@ -6307,23 +6684,23 @@ function AddReminderModal({ date, store, onPick, onClose }) {
               <button type="button" className="voice-fill-trigger" onClick={() => onPick(type.kind, null)}>
                 + New {type.label.toLowerCase()}
               </button>
-              <input
+              {!type.newOnly && <input
                 type="search"
                 className="search-box"
                 aria-label={`Search ${type.label.toLowerCase()}s`}
                 placeholder={`Or search existing ${type.label.toLowerCase()}s…`}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-              />
-              <div className="pick-list">
+              />}
+              {!type.newOnly && <div className="pick-list">
                 {matches.map((r) => (
                   <button key={r.id} type="button" className="pick-row" onClick={() => choose(r)}>
                     <span className="pick-name">{type.name(r) || "Untitled"}</span>
                     {r.nextActionDate && <span className="pick-meta">Has reminder: {dayLabel(r.nextActionDate)}</span>}
                   </button>
                 ))}
-              </div>
-              {matches.length === 0 && <p className="empty">No matching {type.label.toLowerCase()}s.</p>}
+              </div>}
+              {!type.newOnly && matches.length === 0 && <p className="empty">No matching {type.label.toLowerCase()}s.</p>}
               {type.hint && <p className="pick-hint">{type.hint}</p>}
             </>
           )}
@@ -6352,7 +6729,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
   );
 }
 
-function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
+function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
   const [filterPartner, setFilterPartner] = useState("all");
   const [dayFilter, setDayFilter] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -6375,8 +6752,9 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
     else if (kind === "client") setOpenClient(record);
     else if (kind === "tender") setOpenTender(record);
     else if (kind === "referral") setOpenReferral(record);
+    else if (kind === "event") setOpenEvent(record);
   };
-  const withDiff = collectReminders(store)
+  const withDiff = collectReminders(store, me)
     .filter((item) => filterPartner === "all" || item.ownerId === filterPartner)
     .map((item) => ({ ...item, diff: daysBetween(item.date, todayISO()) }))
     .sort((a, b) => `${a.date} ${a.time || "99:99"}`.localeCompare(`${b.date} ${b.time || "99:99"}`));
@@ -6392,6 +6770,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
     else if (item.kind === "client" || item.kind === "retainer") setOpenClient(item.ref);
     else if (item.kind === "tender") setOpenTender(item.ref);
     else if (item.kind === "referral") setOpenReferral(item.ref);
+    else if (item.kind.startsWith("event")) setOpenEvent(item.ref);
   };
 
   const markDone = (item) => {
@@ -6411,6 +6790,12 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
       store.markClientSeen(item.ref.id, notesHistory.length);
     } else if (item.kind === "referral") {
       store.saveReferral({ ...item.ref, nextAction: "", nextActionDate: "" });
+    } else if (item.kind === "event") {
+      store.saveEvent({ ...item.ref, status: "Attended" });
+    } else if (item.kind === "eventregister") {
+      store.saveEvent({ ...item.ref, status: "Registered" });
+    } else if (item.kind === "eventfollow") {
+      store.saveEvent({ ...item.ref, followUpDone: true });
     } else if (item.kind === "retainer") {
       const noteEntry = { text: `Renewed retainer — next renewal pushed forward.`, date: todayISO(), partnerId: me };
       const notesHistory = [...(item.ref.notesHistory || []), noteEntry];
@@ -6425,6 +6810,15 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
       store.saveClient({ ...item.ref, retainerRenewalDate: newDate });
       return;
     }
+    if (item.kind === "event") {
+      const e = item.ref;
+      const shift = e.endDate ? daysBetween(e.startDate, e.endDate) : 0;
+      const endDate = e.endDate ? new Date(Date.parse(`${newDate}T00:00:00Z`) + shift * 86400000).toISOString().slice(0, 10) : "";
+      store.saveEvent({ ...e, startDate: newDate, startTime: newTime || "", endDate });
+      return;
+    }
+    if (item.kind === "eventregister") { store.saveEvent({ ...item.ref, registerBy: newDate }); return; }
+    if (item.kind === "eventfollow") { store.saveEvent({ ...item.ref, followUpDate: newDate, followUpDone: false }); return; }
     const updated = { ...item.ref, nextActionDate: newDate, nextActionTime: newTime || "" };
     if (item.kind === "prospect") store.saveProspect(updated);
     else if (item.kind === "tender") store.saveTender(updated);
@@ -6461,7 +6855,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenP
   return (
     <main className="content">
       <p className="section-intro">
-        Every open next action — across prospects, clients, tenders, and referral partners — gathered in one place. This is the 8:00 pipeline review from the playbook.
+        Every open next action — across prospects, clients, tenders, referral partners, and events — gathered in one place. This is the 8:00 pipeline review from the playbook.
       </p>
       <div className="filter-row">
         {permissions.usePartnerFilters && (
@@ -7181,6 +7575,9 @@ function Insights({ store }) {
       } else if (p.source === "Tender") {
         const t = store.tenders.find((x) => x.id === p.sourceDetailId);
         if (t) return t.title;
+      } else if (p.source === "Event") {
+        const ev = (store.events || []).find((x) => x.id === p.sourceDetailId);
+        if (ev) return ev.title;
       }
     }
     return p.source || "Unspecified";
@@ -8144,6 +8541,9 @@ export function Style() {
       .settings-menu-label{ font-size:14px; font-weight:700; color:var(--navy); }
       .settings-menu-desc{ font-size:11.5px; color:var(--muted); }
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
+      .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
+      .plain-fieldset:disabled{ opacity:.85; }
+      .debrief-head{ margin-top:6px; padding-top:12px; border-top:1px solid var(--line); font-weight:700; font-size:14px; }
       .add-reminder-btn{ display:block; width:100%; margin-bottom:12px; padding:13px; border:none; border-radius:10px; background:var(--navy); color:#fff; font-family:inherit; font-size:14px; font-weight:700; scroll-margin-bottom:90px; }
       .calendar-note{ display:block; line-height:1.45; }
       .pick-question{ margin:0; font-weight:700; font-size:14px; }
@@ -8153,7 +8553,8 @@ export function Style() {
       .pick-name{ font-weight:700; min-width:0; overflow-wrap:anywhere; }
       .pick-meta{ font-size:12px; color:var(--muted); }
       .pick-hint{ margin:0; font-size:12px; color:var(--muted); line-height:1.5; }
-      .pick-actions{ display:flex; gap:10px; }
+      .pick-actions{ display:flex; flex-wrap:wrap; gap:10px; }
+      .pick-actions .btn{ flex:1 1 140px; }
       .pick-actions .btn-primary{ flex:1; }
       .cal-panel{ background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:14px; }
       .cal-weekday-row{ display:grid; grid-template-columns:repeat(7,1fr); text-align:center; font-size:10.5px; color:var(--muted); font-weight:700; margin-bottom:4px; }
