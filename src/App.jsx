@@ -1982,6 +1982,12 @@ const eventUrl = (u) => {
   const full = /^https?:\/\//i.test(t) ? t : `https://${t}`;
   try { const x = new URL(full); return /^https?:$/.test(x.protocol) && x.hostname.includes(".") ? x.href : ""; } catch { return ""; }
 };
+const eventContactReferral = (c, referrals) => {
+  const digits = (v) => (v || "").replace(/\D/g, "").slice(-9);
+  const mail = (v) => (v || "").trim().toLowerCase();
+  if (!c.contactPhone?.trim() && !c.contactEmail?.trim()) return null;
+  return (referrals || []).find((r) => (digits(c.contactPhone).length >= 7 && digits(r.phone) === digits(c.contactPhone)) || (mail(c.contactEmail) && mail(r.email) === mail(c.contactEmail))) || null;
+};
 const eventLeads = (e, prospects) => {
   const mine = (prospects || []).filter((p) => p.source === "Event" && p.sourceDetailId === e.id);
   const won = mine.filter((p) => p.status === "won");
@@ -3239,7 +3245,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
   );
 }
 
-function EventCard({ e, partners, prospects, me, seeAmounts, onOpen }) {
+function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, onAddReferral, onOpenReferral }) {
   const owner = partners.find((p) => p.id === e.ownerId);
   const { leads, wonValue } = eventLeads(e, prospects);
   const mine = canEditEvent(e, me);
@@ -3266,6 +3272,12 @@ function EventCard({ e, partners, prospects, me, seeAmounts, onOpen }) {
       {url && <a className="contact-link event-open" href={url} target="_blank" rel="noopener noreferrer">🔗 Open event website</a>}
       {e.contactName && (e.contactPhone || e.contactEmail) && <p className="reminder-action">Contact: {e.contactName}</p>}
       <ContactLinkRow phone={e.contactPhone} email={e.contactEmail} />
+      {mine && (e.contactPhone || e.contactEmail) && (() => {
+        const ex = eventContactReferral(e, referrals);
+        if (ex) return <button type="button" className="contact-link" onClick={() => onOpenReferral(ex)}>✅ In referrals: {ex.name}</button>;
+        if (!e.contactName?.trim()) return <button type="button" className="contact-link" onClick={() => onOpen(e)}>Add contact name to save as referral</button>;
+        return <button type="button" className="contact-link" onClick={() => onAddReferral(e, { name: e.contactName.trim(), phone: e.contactPhone || "", email: e.contactEmail || "" })}>+ Add contact to referral partners</button>;
+      })()}
     </div>
   );
 }
@@ -3304,12 +3316,8 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
   const { leads, won, wonValue } = event ? eventLeads(event, prospects) : { leads: 0, won: 0, wonValue: 0 };
   const showDebrief = Boolean(event) && (f.status === "Attended" || (f.startDate && eventEnd(f) <= todayISO()));
   const others = partners.filter((p) => p.id !== f.ownerId);
-  const digits = (v) => (v || "").replace(/\D/g, "").slice(-9);
-  const mail = (v) => (v || "").trim().toLowerCase();
   const hasContact = Boolean(f.contactPhone?.trim() || f.contactEmail?.trim());
-  const existingRef = hasContact
-    ? (referrals || []).find((r) => (digits(f.contactPhone).length >= 7 && digits(r.phone) === digits(f.contactPhone)) || (mail(f.contactEmail) && mail(r.email) === mail(f.contactEmail)))
-    : null;
+  const existingRef = eventContactReferral(f, referrals);
   const linkedRefs = event ? (referrals || []).filter((r) => r.sourceEventId === event.id) : [];
 
   return (
@@ -6384,7 +6392,9 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         const needDebrief = past.filter(eventNeedsDebrief).length;
         const totalCost = visible.filter((e) => canEditEvent(e, me)).reduce((a, e) => a + (Number(e.cost) || 0), 0);
         const card = (e) => (
-          <EventCard key={e.id} e={e} partners={store.partners} prospects={store.prospects} me={me} seeAmounts={myPermissions.seeAmounts} onOpen={setOpenEvent} />
+          <EventCard key={e.id} e={e} partners={store.partners} prospects={store.prospects} referrals={store.referrals} me={me} seeAmounts={myPermissions.seeAmounts} onOpen={setOpenEvent}
+            onAddReferral={(ev, contact) => { setReferralPrefill(""); setEventSeed({ id: ev.id, title: ev.title, contact }); setTab("referrals"); setOpenReferral(null); }}
+            onOpenReferral={(r) => { setEventSeed(null); setTab("referrals"); setOpenReferral(r); }} />
         );
         return (
         <main className="content">
