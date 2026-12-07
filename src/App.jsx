@@ -3270,7 +3270,7 @@ function EventCard({ e, partners, prospects, me, seeAmounts, onOpen }) {
   );
 }
 
-function EventModal({ event, partners, prospects, clients, referrals, me, permissions = ROLE_PERMISSIONS.partner, reminder, onSave, onDelete, onClose, onAddProspect, onAddReferral, getDayLoad }) {
+function EventModal({ event, partners, prospects, clients, referrals, me, permissions = ROLE_PERMISSIONS.partner, reminder, onSave, onDelete, onClose, onAddProspect, onAddReferral, onOpenReferral, getDayLoad }) {
   const myDefaultOwner = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
   const blank = () => ({
     id: uid(), title: "", type: EVENT_TYPES[0], startDate: "", startTime: "", endDate: "", venue: "", link: "", contactName: "", contactPhone: "", contactEmail: "",
@@ -3304,6 +3304,13 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
   const { leads, won, wonValue } = event ? eventLeads(event, prospects) : { leads: 0, won: 0, wonValue: 0 };
   const showDebrief = Boolean(event) && (f.status === "Attended" || (f.startDate && eventEnd(f) <= todayISO()));
   const others = partners.filter((p) => p.id !== f.ownerId);
+  const digits = (v) => (v || "").replace(/\D/g, "").slice(-9);
+  const mail = (v) => (v || "").trim().toLowerCase();
+  const hasContact = Boolean(f.contactPhone?.trim() || f.contactEmail?.trim());
+  const existingRef = hasContact
+    ? (referrals || []).find((r) => (digits(f.contactPhone).length >= 7 && digits(r.phone) === digits(f.contactPhone)) || (mail(f.contactEmail) && mail(r.email) === mail(f.contactEmail)))
+    : null;
+  const linkedRefs = event ? (referrals || []).filter((r) => r.sourceEventId === event.id) : [];
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -3369,6 +3376,16 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               </Field>
             </div>
             <ContactLinkRow phone={f.contactPhone} email={f.contactEmail} />
+            {event && !readOnly && (f.contactName?.trim() || hasContact) && (
+              existingRef ? (
+                <button type="button" className="btn btn-ghost" onClick={() => onOpenReferral(existingRef)}>Already a referral partner: {existingRef.name} (open)</button>
+              ) : !f.contactName?.trim() ? (
+                <p className="pick-hint">Add the contact's name above to add them as a referral partner.</p>
+              ) : (
+                <button type="button" className="btn btn-ghost" onClick={() => onAddReferral(f, { name: f.contactName.trim(), phone: f.contactPhone || "", email: f.contactEmail || "" })}>+ Add contact to referral partners</button>
+              )
+            )}
+            {event && linkedRefs.length > 0 && <p className="pick-hint">In referrals: {linkedRefs.map((r) => r.name).join(", ")}</p>}
             <div className="row2">
               <Field label="Status">
                 <select value={f.status} onChange={set("status")}>
@@ -3527,13 +3544,14 @@ function ReferralModal({ eventSeed, item, prefillName, partners, practices, refe
         }
       : {
           id: uid(),
-          name: prefillName || "",
+          name: prefillName || eventSeed?.contact?.name || "",
           institution: "",
           type: "",
           practiceFed: [],
+          ...(eventSeed ? { sourceEventId: eventSeed.id } : {}),
           responsiblePartner: (eventSeed && partners.some((p) => p.id === me) ? me : partners[0]?.id) || "",
-          phone: "",
-          email: "",
+          phone: eventSeed?.contact?.phone || "",
+          email: eventSeed?.contact?.email || "",
           lastContact: todayISO(),
           nextAction: "",
           nextActionDate: "",
@@ -6560,7 +6578,8 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           onDelete={store.deleteEvent}
           onClose={() => { setCalendarReminder(null); setOpenEvent(undefined); }}
           onAddProspect={(ev) => { setCalendarReminder(null); setOpenEvent(undefined); setProspectPrefill(""); setEventSeed({ id: ev.id, title: ev.title }); setTab("pipeline"); setOpenProspect(null); }}
-          onAddReferral={(ev) => { setCalendarReminder(null); setOpenEvent(undefined); setReferralPrefill(""); setEventSeed({ id: ev.id, title: ev.title }); setTab("referrals"); setOpenReferral(null); }}
+          onAddReferral={(ev, contact) => { setCalendarReminder(null); setOpenEvent(undefined); setReferralPrefill(""); setEventSeed({ id: ev.id, title: ev.title, contact }); setTab("referrals"); setOpenReferral(null); }}
+          onOpenReferral={(r) => { setCalendarReminder(null); setOpenEvent(undefined); setEventSeed(null); setTab("referrals"); setOpenReferral(r); }}
           getDayLoad={getDayLoad}
         />
       )}
@@ -8659,7 +8678,8 @@ export function Style() {
       .voice-panel-actions .chip-btn{ background:rgba(255,255,255,0.12); color:#fff; border:1px solid rgba(255,255,255,0.3); }
       .voice-panel-actions .chip-btn:disabled{ opacity:0.35; }
       .voice-panel-actions .btn-primary{ background:var(--gold); color:var(--navy); flex:1; padding:10px; border-radius:8px; font-weight:700; }
-      .row2{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+      .row2{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+      .row2 input{ min-width:0; max-width:100%; box-sizing:border-box; }
       .row-date-action{ display:grid; grid-template-columns:1fr 1.6fr; gap:10px; }
       .sheet-actions{ display:flex; gap:10px; padding:14px 16px; border-top:1px solid var(--line); }
       .btn{ flex:1; padding:12px; border-radius:8px; font-weight:700; font-size:14px; border:none; }
