@@ -1976,6 +1976,12 @@ const eventNeedsDebrief = (e) =>
   e.status !== "Skipped" && eventEnd(e) < todayISO() && (e.status !== "Attended" || (!e.outcomesAchieved && !e.followUpDate));
 const eventWhen = (e) =>
   `${dayLabel(e.startDate)}${e.endDate && e.endDate !== e.startDate ? ` – ${dayLabel(e.endDate)}` : ""}${e.startTime ? ` · ${e.startTime}` : ""}`;
+const eventUrl = (u) => {
+  const t = (u || "").trim();
+  if (!t) return "";
+  const full = /^https?:\/\//i.test(t) ? t : `https://${t}`;
+  try { const x = new URL(full); return /^https?:$/.test(x.protocol) && x.hostname.includes(".") ? x.href : ""; } catch { return ""; }
+};
 const eventLeads = (e, prospects) => {
   const mine = (prospects || []).filter((p) => p.source === "Event" && p.sourceDetailId === e.id);
   const won = mine.filter((p) => p.status === "won");
@@ -3237,31 +3243,37 @@ function EventCard({ e, partners, prospects, me, seeAmounts, onOpen }) {
   const owner = partners.find((p) => p.id === e.ownerId);
   const { leads, wonValue } = eventLeads(e, prospects);
   const mine = canEditEvent(e, me);
+  const url = eventUrl(e.link);
   return (
-    <button className="card" onClick={() => onOpen(e)}>
-      <div className="card-top">
-        <span className="org">{e.title || "Untitled event"}</span>
-        <span className="fee">{eventWhen(e)}</span>
-      </div>
-      {e.venue && <p className="reminder-action">📍 {e.venue}</p>}
-      <div className="card-meta">
-        {e.type && <Pill>{e.type}</Pill>}
-        <Pill tone="owner">{e.role || "Attending"}</Pill>
-        <Pill>{e.status || "Considering"}</Pill>
-        {owner && <Pill tone="owner">{mine ? owner.name : `Shared by ${owner.name}`}</Pill>}
-        {mine && e.sharedWith && e.sharedWith !== "private" && <Pill>Shared</Pill>}
-        {leads > 0 && <Pill>{leads} lead{leads > 1 ? "s" : ""}{seeAmounts && wonValue ? ` · won ${fmtKES(wonValue)}` : ""}</Pill>}
-        {seeAmounts && e.cost !== "" && e.cost != null && Number(e.cost) > 0 && <Pill>Cost {fmtKES(e.cost)}</Pill>}
-      </div>
-      {eventNeedsDebrief(e) && <div className="flags"><span className="flag flag-amber">Needs debrief</span></div>}
-    </button>
+    <div className="card">
+      <button type="button" className="card-body" onClick={() => onOpen(e)}>
+        <div className="card-top">
+          <span className="org">{e.title || "Untitled event"}</span>
+          <span className="fee">{eventWhen(e)}</span>
+        </div>
+        {e.venue && <p className="reminder-action">📍 {e.venue}</p>}
+        <div className="card-meta">
+          {e.type && <Pill>{e.type}</Pill>}
+          <Pill tone="owner">{e.role || "Attending"}</Pill>
+          <Pill>{e.status || "Considering"}</Pill>
+          {owner && <Pill tone="owner">{mine ? owner.name : `Shared by ${owner.name}`}</Pill>}
+          {mine && e.sharedWith && e.sharedWith !== "private" && <Pill>Shared</Pill>}
+          {leads > 0 && <Pill>{leads} lead{leads > 1 ? "s" : ""}{seeAmounts && wonValue ? ` · won ${fmtKES(wonValue)}` : ""}</Pill>}
+          {seeAmounts && e.cost !== "" && e.cost != null && Number(e.cost) > 0 && <Pill>Cost {fmtKES(e.cost)}</Pill>}
+        </div>
+        {eventNeedsDebrief(e) && <div className="flags"><span className="flag flag-amber">Needs debrief</span></div>}
+      </button>
+      {url && <a className="contact-link event-open" href={url} target="_blank" rel="noopener noreferrer">🔗 Open event website</a>}
+      {e.contactName && (e.contactPhone || e.contactEmail) && <p className="reminder-action">Contact: {e.contactName}</p>}
+      <ContactLinkRow phone={e.contactPhone} email={e.contactEmail} />
+    </div>
   );
 }
 
 function EventModal({ event, partners, prospects, clients, referrals, me, permissions = ROLE_PERMISSIONS.partner, reminder, onSave, onDelete, onClose, onAddProspect, onAddReferral, getDayLoad }) {
   const myDefaultOwner = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
   const blank = () => ({
-    id: uid(), title: "", type: EVENT_TYPES[0], startDate: "", startTime: "", endDate: "", venue: "", link: "",
+    id: uid(), title: "", type: EVENT_TYPES[0], startDate: "", startTime: "", endDate: "", venue: "", link: "", contactName: "", contactPhone: "", contactEmail: "",
     role: EVENT_ROLES[0], status: EVENT_STATUSES[0], registerBy: "", cost: "", outcomesSought: "", peopleToMeet: [],
     ownerId: myDefaultOwner, attendeeIds: [], sharedWith: "private", sharedIds: [], notes: "",
     outcomesAchieved: "", contactsMade: "", followUpDate: "", followUpAction: "", followUpDone: false,
@@ -3341,9 +3353,22 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
             <Field label="Venue">
               <input value={f.venue} onChange={set("venue")} placeholder="Zanzibar Beach Resort / Teams" />
             </Field>
-            <Field label="Link (optional)">
+            <Field label="Event website (optional)">
               <input type="url" value={f.link} onChange={set("link")} placeholder="https://" />
             </Field>
+            {eventUrl(f.link) && <a className="contact-link event-open" href={eventUrl(f.link)} target="_blank" rel="noopener noreferrer">🔗 Open event website</a>}
+            <Field label="Event contact name (optional)">
+              <input value={f.contactName || ""} onChange={set("contactName")} placeholder="Organiser / coordinator" />
+            </Field>
+            <div className="row2">
+              <Field label="Contact phone">
+                <input type="tel" value={f.contactPhone || ""} onChange={set("contactPhone")} placeholder="+2547…" />
+              </Field>
+              <Field label="Contact email">
+                <input type="email" value={f.contactEmail || ""} onChange={set("contactEmail")} placeholder="name@example.com" />
+              </Field>
+            </div>
+            <ContactLinkRow phone={f.contactPhone} email={f.contactEmail} />
             <div className="row2">
               <Field label="Status">
                 <select value={f.status} onChange={set("status")}>
@@ -5385,6 +5410,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [openEvent, setOpenEvent] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [eventSeed, setEventSeed] = useState(null); // event a new prospect/referral is being created from
   const [searchEvents, setSearchEvents] = useState("");
+  const [eventsView, setEventsView] = useState("list");
   const [openClient, setOpenClient] = useState(undefined);
   const [importProspectsOpen, setImportProspectsOpen] = useState(false);
   const [importClientsOpen, setImportClientsOpen] = useState(false);
@@ -6347,6 +6373,48 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           <p className="section-intro">
             Events you plan to attend, speak at or host — with the outcomes you're after, and what actually came of them.
           </p>
+          <div className="filter-row">
+            <button type="button" className={`tag-chip ${eventsView === "list" ? "tag-chip-active" : ""}`} onClick={() => setEventsView("list")}>Events</button>
+            <button type="button" className={`tag-chip ${eventsView === "score" ? "tag-chip-active" : ""}`} onClick={() => setEventsView("score")}>Scorecard</button>
+          </div>
+          {eventsView === "score" && (() => {
+            const rows = visible.filter((e) => e.status === "Attended" || eventEnd(e) < today).map((e) => {
+              const l = eventLeads(e, store.prospects);
+              const own = canEditEvent(e, me);
+              const cost = own ? Number(e.cost) || 0 : 0;
+              return { e, ...l, cost, own, roi: cost > 0 && l.wonValue > 0 ? l.wonValue / cost : null };
+            }).sort((a, b) => b.wonValue - a.wonValue || b.leads - a.leads);
+            const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+            const amounts = myPermissions.seeAmounts;
+            return (
+              <>
+                <div className="filter-row">
+                  <span className="list-count">{rows.length} events held</span>
+                  <span className="list-count">{sum("leads")} leads</span>
+                  <span className="list-count">{sum("won")} won</span>
+                  {amounts && <span className="list-count">Won {fmtKES(sum("wonValue"))}</span>}
+                  {amounts && <span className="list-count">Cost {fmtKES(sum("cost"))}</span>}
+                </div>
+                {rows.length === 0 && <p className="empty">Scores appear once an event has taken place.</p>}
+                <div className="card-list">
+                  {rows.map((r) => (
+                    <button type="button" key={r.e.id} className="card" onClick={() => setOpenEvent(r.e)}>
+                      <div className="card-top"><span className="org">{r.e.title}</span><span className="fee">{dayLabel(r.e.startDate)}</span></div>
+                      <div className="card-meta">
+                        <Pill>{r.leads} lead{r.leads === 1 ? "" : "s"}</Pill>
+                        <Pill>{r.won} won</Pill>
+                        {amounts && r.wonValue > 0 && <Pill>Won {fmtKES(r.wonValue)}</Pill>}
+                        {amounts && r.cost > 0 && <Pill>Cost {fmtKES(r.cost)}</Pill>}
+                        {amounts && r.roi != null && <Pill>{r.roi.toFixed(1)}× return</Pill>}
+                        {r.leads === 0 && <Pill>No leads yet</Pill>}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
+          {eventsView === "list" && <>
           <SearchBox value={searchEvents} onChange={setSearchEvents} placeholder="Search event, venue, type…" />
           <div className="filter-row">
             <span className="list-count">{upcoming.length} upcoming</span>
@@ -6366,6 +6434,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
               <div className="card-list">{past.map(card)}</div>
             </section>
           )}
+          </>}
           <button className="fab" onClick={() => { setCalendarReminder(null); setOpenEvent(null); }}>+ New event</button>
         </main>
         );
@@ -8543,6 +8612,8 @@ export function Style() {
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
       .plain-fieldset:disabled{ opacity:.85; }
+      .card-body{ all:unset; display:flex; flex-direction:column; gap:8px; cursor:pointer; text-align:left; box-sizing:border-box; width:100%; }
+      .event-open{ display:block; }
       .debrief-head{ margin-top:6px; padding-top:12px; border-top:1px solid var(--line); font-weight:700; font-size:14px; }
       .add-reminder-btn{ display:block; width:100%; margin-bottom:12px; padding:13px; border:none; border-radius:10px; background:var(--navy); color:#fff; font-family:inherit; font-size:14px; font-weight:700; scroll-margin-bottom:90px; }
       .calendar-note{ display:block; line-height:1.45; }
