@@ -71,7 +71,7 @@ async function run(cfg: any) {
     try {
       if (!firms.has(sub.firm_id)) {
         const rows = must(await db.from("firm_kv").select("key, value").eq("firm_id", sub.firm_id)
-          .in("key", ["kkn-partners", "kkn-prospects", "kkn-clients", "kkn-tenders", "kkn-referrals", "kkn-events"])) as any[];
+          .in("key", ["kkn-partners", "kkn-prospects", "kkn-clients", "kkn-tenders", "kkn-referrals", "kkn-events", "kkn-resource-people"])) as any[];
         firms.set(sub.firm_id, Object.fromEntries(rows.map((r) => [r.key, r.value])));
       }
       const data = firms.get(sub.firm_id)!;
