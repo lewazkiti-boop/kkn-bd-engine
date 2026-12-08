@@ -32,6 +32,9 @@ export function collectReminders(data: Record<string, any>): Reminder[] {
     const name = r.institution?.trim() ? `${r.name} — ${r.institution.trim()}` : r.name;
     add("referral", r, name, r.nextAction, r.nextActionDate, r.nextActionTime);
   });
+  list("kkn-resource-people").forEach((r) => {
+    add("resource", r, r.name, r.nextAction, r.nextActionDate, r.nextActionTime);
+  });
   // Mirrors the event rules in collectReminders() in src/App.jsx.
   list("kkn-events").forEach((e) => {
     const extra = { ownerId: e.ownerId || "", attendeeIds: e.attendeeIds || [], sharedWith: e.sharedWith || "private", sharedIds: e.sharedIds || [] };

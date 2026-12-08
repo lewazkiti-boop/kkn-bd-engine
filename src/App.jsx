@@ -2032,6 +2032,11 @@ function collectReminders(store, me) {
       items.push({ kind: "referral", id: r.id, title: referralDisplayName(r), action: r.nextAction, date: r.nextActionDate, time: r.nextActionTime || "", ownerId: r.responsiblePartner || null, ref: r });
     }
   });
+  (store.resourcePeople || []).forEach((r) => {
+    if (r.nextActionDate) {
+      items.push({ kind: "resource", id: r.id, title: r.name, action: r.nextAction, date: r.nextActionDate, time: r.nextActionTime || "", ownerId: r.responsiblePartner || null, ref: r });
+    }
+  });
   return items;
 }
 
@@ -4744,13 +4749,35 @@ function SectorsPage({ store }) {
 // A resource person's own contact/notes shape mirrors ReferralModal's, minus everything that
 // implies revenue tracking — no fee, no stage, no responsible partner. This is a directory entry,
 // not a pipeline record.
-function ResourcePersonModal({ item, me, referrals, onSave, onDelete, onAddAsReferral, onClose }) {
-  const [f, setF] = useState(
-    item
+function promoteResourceToReferral(store, me, rp) {
+  store.saveReferral({
+    id: uid(),
+    name: rp.name,
+    institution: rp.institution || "",
+    type: "",
+    practiceFed: [],
+    responsiblePartner: me,
+    phone: rp.phone || "",
+    email: rp.email || "",
+    lastContact: todayISO(),
+    nextAction: "",
+    nextActionDate: "",
+    notesHistory: [
+      ...(rp.notesHistory || []),
+      { text: "Promoted from Resource People — was a specialist contact, now also an active referral source.", date: todayISO(), partnerId: me },
+    ],
+  });
+}
+
+function ResourcePersonModal({ item, me, partners = [], referrals, nextActionSuggestions, reminder, getDayLoad, onSave, onDelete, onAddAsReferral, onClose }) {
+  const [f, setF] = useFormDraft("resource", item, () => {
+    const base = item
       ? {
           ...item,
           notes: "",
           notesHistory: item.notesHistory || [],
+          nextAction: item.nextAction || "", nextActionDate: item.nextActionDate || "", nextActionTime: item.nextActionTime || "",
+          responsiblePartner: item.responsiblePartner || "",
         }
       : {
           id: uid(),
@@ -4762,8 +4789,10 @@ function ResourcePersonModal({ item, me, referrals, onSave, onDelete, onAddAsRef
           email: "",
           notes: "",
           notesHistory: [],
-        }
-  );
+          nextAction: "", nextActionDate: "", nextActionTime: "", responsiblePartner: "",
+        };
+    return reminder ? { ...base, ...calendarSeed(reminder, item, partners, me) } : base;
+  }, reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   const [showContact, setShowContact] = useState(Boolean(f.phone || f.email));
@@ -4785,6 +4814,7 @@ function ResourcePersonModal({ item, me, referrals, onSave, onDelete, onAddAsRef
           <button className="icon-btn" onClick={onClose} aria-label="Close">✕</button>
         </div>
         <div className="sheet-body">
+          <CalendarReminderNote reminder={reminder} existing={Boolean(item)} />
           {!editingDetails ? (
             <div className="record-summary">
               <div className="record-summary-top">
@@ -4855,6 +4885,29 @@ function ResourcePersonModal({ item, me, referrals, onSave, onDelete, onAddAsRef
                 : "→ Add as referral partner"}
             </button>
           )}
+          <div className="date-time-col">
+            <Field label="Next action date (optional)">
+              <input type="date" value={f.nextActionDate || ""} onChange={set("nextActionDate")} />
+              {getDayLoad && <DayLoadNote getDayLoad={getDayLoad} date={f.nextActionDate} excludeId={f.id} />}
+            </Field>
+            <Field label="Time (optional)">
+              <input type="time" value={f.nextActionTime || ""} onChange={set("nextActionTime")} disabled={!f.nextActionDate} />
+            </Field>
+          </div>
+          <VoiceField
+            label="Next action"
+            value={f.nextAction || ""}
+            onChange={set("nextAction")}
+            suggestions={nextActionSuggestions}
+            placeholder="Call about the valuation opinion"
+          />
+          {f.nextActionDate && partners.length > 0 && (
+            <Field label="Remind">
+              <select value={f.responsiblePartner || me} onChange={set("responsiblePartner")}>
+                {partners.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            </Field>
+          )}
           <NoteLog notes={f.notesHistory} partners={[]} />
           <VoiceField
             label="Add a note"
@@ -4884,7 +4937,8 @@ function ResourcePersonModal({ item, me, referrals, onSave, onDelete, onAddAsRef
               const nextNotesHistory = noteText
                 ? [...(f.notesHistory || []), { text: noteText, date: todayISO(), partnerId: me }]
                 : f.notesHistory || [];
-              onSave({ ...f, notes: "", notesHistory: nextNotesHistory });
+              const owner = f.nextActionDate ? (f.responsiblePartner || (partners.some((x) => x.id === me) ? me : partners[0]?.id || "")) : "";
+              onSave({ ...f, notes: "", notesHistory: nextNotesHistory, responsiblePartner: owner, nextActionTime: f.nextActionDate ? f.nextActionTime || "" : "" });
               onClose();
             }}
           >
@@ -4908,7 +4962,7 @@ function ResourcePeoplePage({ store, me, canExport }) {
   return (
     <>
       <p className="insight-note">
-        A directory, not a pipeline — specialists to call when a brief lands outside the firm's own expertise, and execution support (clerks, registry contacts) who help get existing work done. Nothing here carries a fee, a stage, or a responsible partner, and none of it feeds Insights — this is contacts, not revenue.
+        A directory, not a pipeline — specialists to call when a brief lands outside the firm's own expertise, and execution support (clerks, registry contacts) who help get existing work done. Nothing here carries a fee or a stage, and none of it feeds Insights — this is contacts, not revenue. You can set a next action and date on anyone, and it shows up in Reminders and the calendar.
       </p>
       <SearchBox value={search} onChange={setSearch} placeholder="Search name, category, institution…" />
       <div className="filter-row">
@@ -4955,28 +5009,11 @@ function ResourcePeoplePage({ store, me, canExport }) {
         <ResourcePersonModal
           item={openPerson}
           me={me}
+          partners={store.partners}
           referrals={store.referrals}
           onSave={store.saveResourcePerson}
           onDelete={store.deleteResourcePerson}
-          onAddAsReferral={(rp) => {
-            store.saveReferral({
-              id: uid(),
-              name: rp.name,
-              institution: rp.institution || "",
-              type: "",
-              practiceFed: [],
-              responsiblePartner: me,
-              phone: rp.phone || "",
-              email: rp.email || "",
-              lastContact: todayISO(),
-              nextAction: "",
-              nextActionDate: "",
-              notesHistory: [
-                ...(rp.notesHistory || []),
-                { text: "Promoted from Resource People — was a specialist contact, now also an active referral source.", date: todayISO(), partnerId: me },
-              ],
-            });
-          }}
+          onAddAsReferral={(rp) => promoteResourceToReferral(store, me, rp)}
           onClose={() => setOpenPerson(undefined)}
         />
       )}
@@ -5433,6 +5470,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [openProspect, setOpenProspect] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openReferral, setOpenReferral] = useState(undefined);
   const [openTender, setOpenTender] = useState(undefined);
+  const [openResource, setOpenResource] = useState(undefined); // reminders/calendar only; undefined=closed, null=new, obj=edit
   const [openEvent, setOpenEvent] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [eventSeed, setEventSeed] = useState(null); // event a new prospect/referral is being created from
   const [searchEvents, setSearchEvents] = useState("");
@@ -5753,17 +5791,17 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     const { kind, id } = alertTarget;
     setAlertTarget(null);
     const k = kind === "retainer" ? "client" : kind.startsWith("event") ? "event" : kind;
-    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events" };
-    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events };
+    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events", resource: "reminders" };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events, resource: store.resourcePeople };
     const rec = tabs[k] ? (lists[k] || []).find((x) => x.id === id) : null;
     // Close whatever is open, then show the record (or just the Reminders list if it's gone).
-    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined);
+    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined); setOpenResource(undefined);
     setCalendarReminder(null);
     setNotifOpen(false);
     if (!rec) { setTab("reminders"); return; }
     setTab(tabs[k]);
-    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent })[k](rec);
-  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events]);
+    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent, resource: setOpenResource })[k](rec);
+  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events, store.resourcePeople]);
   useEffect(() => {
     if (screenRestoredRef.current || !store.ready || !me) return;
     screenRestoredRef.current = true;
@@ -5977,6 +6015,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           setOpenClient={setOpenClient}
           setOpenTender={setOpenTender}
           setOpenReferral={setOpenReferral}
+          setOpenResource={setOpenResource}
           setProspectPrefill={setProspectPrefill}
           setClientPrefill={setClientPrefill}
           setReferralPrefill={setReferralPrefill}
@@ -6594,6 +6633,22 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         />
       )}
 
+      {openResource !== undefined && (
+        <ResourcePersonModal
+          reminder={reminderFor("resource")}
+          item={openResource}
+          me={me}
+          partners={store.partners}
+          referrals={store.referrals}
+          nextActionSuggestions={referralNextActionSuggestions}
+          getDayLoad={getDayLoad}
+          onSave={store.saveResourcePerson}
+          onDelete={store.deleteResourcePerson}
+          onAddAsReferral={(rp) => promoteResourceToReferral(store, me, rp)}
+          onClose={() => { setCalendarReminder(null); setOpenResource(undefined); }}
+        />
+      )}
+
       {openReferral !== undefined && (
         <ReferralModal
           eventSeed={eventSeed}
@@ -6717,11 +6772,12 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   );
 }
 
-const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", retainer: "Retainer", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
+const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", resource: "Resource person", retainer: "Retainer", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
 
 const REMINDER_TYPES = [
   { kind: "client", label: "Client", records: (store) => store.clients, name: (c) => c.name },
   { kind: "referral", label: "Referral partner", records: (store) => store.referrals, name: referralDisplayName },
+  { kind: "resource", label: "Resource person", records: (store) => store.resourcePeople, name: (r) => r.name },
   {
     kind: "prospect",
     label: "Prospect",
@@ -6827,7 +6883,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
   );
 }
 
-function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
+function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setOpenResource, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
   const [filterPartner, setFilterPartner] = useState("all");
   const [dayFilter, setDayFilter] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -6850,6 +6906,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (kind === "client") setOpenClient(record);
     else if (kind === "tender") setOpenTender(record);
     else if (kind === "referral") setOpenReferral(record);
+    else if (kind === "resource") setOpenResource(record);
     else if (kind === "event") setOpenEvent(record);
   };
   const withDiff = collectReminders(store, me)
@@ -6868,6 +6925,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (item.kind === "client" || item.kind === "retainer") setOpenClient(item.ref);
     else if (item.kind === "tender") setOpenTender(item.ref);
     else if (item.kind === "referral") setOpenReferral(item.ref);
+    else if (item.kind === "resource") setOpenResource(item.ref);
     else if (item.kind.startsWith("event")) setOpenEvent(item.ref);
   };
 
@@ -6888,6 +6946,9 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
       store.markClientSeen(item.ref.id, notesHistory.length);
     } else if (item.kind === "referral") {
       store.saveReferral({ ...item.ref, nextAction: "", nextActionDate: "" });
+    } else if (item.kind === "resource") {
+      const notesHistory = [...(item.ref.notesHistory || []), { text: `Done: ${item.action}`, date: todayISO(), partnerId: me }];
+      store.saveResourcePerson({ ...item.ref, nextAction: "", nextActionDate: "", nextActionTime: "", notesHistory });
     } else if (item.kind === "event") {
       store.saveEvent({ ...item.ref, status: "Attended" });
     } else if (item.kind === "eventregister") {
@@ -6922,6 +6983,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (item.kind === "tender") store.saveTender(updated);
     else if (item.kind === "client") store.saveClient(updated);
     else if (item.kind === "referral") store.saveReferral(updated);
+    else if (item.kind === "resource") store.saveResourcePerson(updated);
   };
 
   const Group = ({ title, rows, tone }) =>
