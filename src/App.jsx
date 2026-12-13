@@ -6,7 +6,7 @@ import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
-import { parseEventText, readEventWebsite, draftSpeakerPitch, PITCH_ROLES } from "./lib/ai";
+import { parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
 import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
@@ -3617,53 +3617,82 @@ function TaskModal({ item, reminder, me, partners, getDayLoad, onSave, onDelete,
 
 function PitchModal({ event, me, partners, onLog, onClose }) {
   const sender = partners.find((p) => p.id === me)?.name || "";
-  const [role, setRole] = useState(event.role === "Speaking" ? "Speaker" : "Speaker");
-  const [to, setTo] = useState(event.contactEmail || "");
+  const [channel, setChannel] = useState("email"); // "email" | "whatsapp"
+  const [role, setRole] = useState("Speaker");
+  const [toEmail, setToEmail] = useState(event.contactEmail || "");
+  const [toPhone, setToPhone] = useState(event.contactPhone || "");
   const [angle, setAngle] = useState("");
   const [profile, setProfile] = useState(null);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [source, setSource] = useState("");
+  // One draft per channel, so switching tabs never loses what you wrote.
+  const [drafts, setDrafts] = useState({ email: null, whatsapp: null });
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [msg, setMsg] = useState("");
   useEffect(() => { loadMyProfile().then(({ data }) => setProfile(data)).catch(() => setProfile(EMPTY_PROFILE)); }, []);
-  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to.trim());
+  const isWa = channel === "whatsapp";
+  const draft = drafts[channel];
+  const setDraft = (patch) => setDrafts((d) => ({ ...d, [channel]: { ...d[channel], ...patch } }));
+  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(toEmail.trim());
+  const waNumber = whatsappDigits(toPhone);
+  const canOpen = isWa ? Boolean(waNumber) : emailOk;
   const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
   const write = async () => {
     setBusy(true); setMsg("");
-    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim() });
-    setSubject(d.subject); setBody(d.body); setSource(d.source); setOpened(false); setBusy(false);
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel });
+    setDrafts((x) => ({ ...x, [channel]: d })); setOpened(false); setBusy(false);
   };
-  const mailto = mailHref({ to, subject, body });
+  const href = !draft ? undefined
+    : isWa ? `https://wa.me/${waNumber}?text=${encodeURIComponent(draft.body)}`
+    : mailHref({ to: toEmail, subject: draft.subject, body: draft.body });
   const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
-  const log = () => { onLog({ id: uid(), date: todayISO(), role, to: to.trim(), subject }); setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false); };
+  const openFile = async (key) => {
+    try { const url = await speakerFileUrl(profile.files[key].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
+  const log = () => {
+    onLog({ id: uid(), date: todayISO(), role, channel, to: isWa ? `+${waNumber}` : toEmail.trim(), subject: draft?.subject || "" });
+    setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false);
+  };
   return (
     <div className="overlay" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head"><h3>Pitch to speak</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
         <div className="sheet-body">
+          <div className="seg-tabs" role="tablist" aria-label="How to send">
+            <button type="button" role="tab" aria-selected={!isWa} className={`seg-tab${!isWa ? " seg-tab-on" : ""}`} onClick={() => { setChannel("email"); setMsg(""); setOpened(false); }}>✉️ Email</button>
+            <button type="button" role="tab" aria-selected={isWa} className={`seg-tab${isWa ? " seg-tab-on" : ""}`} onClick={() => { setChannel("whatsapp"); setMsg(""); setOpened(false); }}>🟢 WhatsApp</button>
+          </div>
           <p className="insight-note">For: {event.title}. You review everything before it goes. Nothing is sent from here.</p>
           {thin && <p className="pick-hint">Your speaker profile is nearly empty, so the draft will be generic. Add your bio and topics in Settings → My speaker profile.</p>}
           <div className="row2">
             <Field label="I want to be a">
               <select value={role} onChange={(e) => setRole(e.target.value)}>{PITCH_ROLES.map((x) => <option key={x}>{x}</option>)}</select>
             </Field>
-            <Field label="Send to"><input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="organiser@example.com" /></Field>
+            {isWa ? (
+              <Field label="WhatsApp number"><input type="tel" value={toPhone} onChange={(e) => setToPhone(e.target.value)} placeholder="+2547…" /></Field>
+            ) : (
+              <Field label="Send to"><input type="email" value={toEmail} onChange={(e) => setToEmail(e.target.value)} placeholder="organiser@example.com" /></Field>
+            )}
           </div>
           <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
-          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : subject ? "Write it again" : "Write the draft"}</button>
-          {subject && (
+          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : draft ? "Write it again" : `Write the ${isWa ? "WhatsApp message" : "draft"}`}</button>
+          {draft && (
             <>
-              <p className="muted-line">{source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
-              <Field label="Subject"><input value={subject} maxLength={160} onChange={(e) => setSubject(e.target.value)} /></Field>
-              <Field label="Message"><textarea rows={12} value={body} maxLength={4000} onChange={(e) => setBody(e.target.value)} /></Field>
-              {files.length > 0 && <p className="pick-hint">Attach these from Settings → My speaker profile: {files.map((x) => profile.files[x.key].name).join(", ")}. Sending with attachments in one tap comes with the Microsoft 365 step.</p>}
+              <p className="muted-line">{draft.source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
+              {!isWa && <Field label="Subject"><input value={draft.subject} maxLength={160} onChange={(e) => setDraft({ subject: e.target.value })} /></Field>}
+              <Field label={isWa ? "WhatsApp message" : "Message"}><textarea rows={isWa ? 8 : 12} value={draft.body} maxLength={4000} onChange={(e) => setDraft({ body: e.target.value })} /></Field>
+              {files.length > 0 && (
+                <>
+                  <p className="pick-hint">{isWa ? "Send the message first, then follow up with your files from WhatsApp. Open one here and share it from your phone:" : "Attach these to the email yourself. Open one here to download it:"}</p>
+                  <div className="pick-actions">
+                    {files.map((x) => <button key={x.key} type="button" className="btn btn-ghost" onClick={() => openFile(x.key)}>{x.label}: {profile.files[x.key].name}</button>)}
+                  </div>
+                </>
+              )}
               <div className="pick-actions">
-                <a className={`btn btn-primary${emailOk ? "" : " disabled"}`} href={emailOk ? mailto : undefined} onClick={() => emailOk && setOpened(true)} aria-disabled={!emailOk}>Open in my email app</a>
-                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(`${subject}\n\n${body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
+                <a className={`btn btn-primary${canOpen ? "" : " disabled"}`} href={canOpen ? href : undefined} target={isWa ? "_blank" : undefined} rel={isWa ? "noopener noreferrer" : undefined} aria-disabled={!canOpen} onClick={() => canOpen && setOpened(true)}>{isWa ? "Open in WhatsApp" : "Open in my email app"}</a>
+                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(isWa ? draft.body : `${draft.subject}\n\n${draft.body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
               </div>
-              {!emailOk && <p className="pick-hint">Add a valid email address above to open it in your email app.</p>}
+              {!canOpen && <p className="pick-hint">{isWa ? "Add a valid phone number with its country code (for example +2547…) to open WhatsApp." : "Add a valid email address above to open it in your email app."}</p>}
               {opened && <button type="button" className="btn btn-ghost" onClick={log}>I sent it — log it</button>}
               {msg && <p className="muted-line" role="status">{msg}</p>}
             </>
@@ -3855,7 +3884,7 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               <button type="button" className="btn btn-ghost" onClick={() => setShowPitch(true)}>✉️ Pitch to speak at this event</button>
             )}
             {(f.pitches || []).length > 0 && (
-              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} to ${x.to} on ${x.date}`).join("; ")}</p>
+              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} by ${x.channel === "whatsapp" ? "WhatsApp" : "email"} to ${x.to} on ${x.date}`).join("; ")}</p>
             )}
             {event && !readOnly && (f.contactName?.trim() || hasContact) && (
               existingRef ? (
@@ -9202,6 +9231,11 @@ export function Style() {
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
       .rel-stamp{ font-size:12px; opacity:.7; margin:4px 0 0; }
       .collapsible .collapsible{ margin-top:6px; }
+      a.btn{ display:inline-flex; align-items:center; justify-content:center; text-align:center; text-decoration:none; box-sizing:border-box; }
+      a.btn.disabled{ opacity:.5; pointer-events:none; }
+      .seg-tabs{ display:flex; gap:6px; background:#eef0f3; border-radius:10px; padding:4px; margin-bottom:10px; }
+      .seg-tab{ flex:1; border:0; background:transparent; border-radius:8px; padding:10px 8px; font:inherit; font-weight:600; color:var(--muted); cursor:pointer; }
+      .seg-tab-on{ background:#fff; color:var(--navy, #0b2a4a); box-shadow:0 1px 3px rgba(0,0,0,.15); }
       .subhead{ margin:16px 0 4px; font-size:14px; }
       .file-slot{ border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; display:flex; flex-direction:column; gap:6px; }
       .file-slot-row{ display:flex; gap:8px; flex-wrap:wrap; }
