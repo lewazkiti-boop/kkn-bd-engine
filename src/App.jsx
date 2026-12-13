@@ -6,7 +6,7 @@ import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
-import { parseEventText, readEventWebsite, draftSpeakerPitch, PITCH_ROLES } from "./lib/ai";
+import { parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
 import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
@@ -1050,6 +1050,7 @@ function useStorage(activeFirmId) {
   const [vault, setVault] = useState({});
   const [clients, setClients] = useState([]);
   const [events, setEvents] = useState([]);
+  const [tasks, setTasks] = useState([]);
   const [writingStyle, setWritingStyle] = useState({});
   const [error, setError] = useState(null);
   // Personal (per-device) "have I opened this since it last changed" maps — power the update badges.
@@ -1094,7 +1095,7 @@ function useStorage(activeFirmId) {
         const defaultCosts = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.defaultCost]));
         const defaultTargets = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.target]));
         const defaultPartners = activeFirmId === "demo" ? DEMO_PARTNERS : activeFirmId === DEFAULT_FIRM_ID ? DEFAULT_PARTNERS : [];
-        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev, wsty] = await Promise.all([
+        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev, wsty, tk] = await Promise.all([
           safe("kkn-partners", defaultPartners),
           safe("kkn-prospects", []),
           safe("kkn-referrals", []),
@@ -1118,6 +1119,7 @@ function useStorage(activeFirmId) {
           safe("kkn-demo-helper-state", {}),
           safe("kkn-events", []),
           safe("writing-style", {}, false),
+          safe("kkn-tasks", []),
         ]);
         setPartners(pt);
         setProspects(pr);
@@ -1125,6 +1127,7 @@ function useStorage(activeFirmId) {
         setActivity(ac);
         setTenders(td);
         setEvents(Array.isArray(ev) ? ev : []);
+        setTasks(Array.isArray(tk) ? tk : []);
         setWritingStyle(wsty && typeof wsty === "object" && !Array.isArray(wsty) ? wsty : {});
         setVault(vl);
         // Backfills any won prospect that's missing a matching client — covers historical data
@@ -1404,6 +1407,18 @@ function useStorage(activeFirmId) {
         setNextActionTemplates(next);
         persist("kkn-next-action-templates", next);
       },
+      tasks,
+      saveTask: (t) => {
+        const rec = { firmId: t.firmId || activeFirmId, ...t };
+        const next = tasks.some((x) => x.id === rec.id) ? tasks.map((x) => (x.id === rec.id ? rec : x)) : [...tasks, rec];
+        setTasks(next);
+        persist("kkn-tasks", next);
+      },
+      deleteTask: (id) => {
+        const next = tasks.filter((x) => x.id !== id);
+        setTasks(next);
+        persist("kkn-tasks", next);
+      },
       resourcePeople,
       demoHelperState: sharedDemoHelperState,
       saveResourcePerson: (rp) => {
@@ -1596,7 +1611,7 @@ function useStorage(activeFirmId) {
         ]);
       },
     }),
-    [partners, prospects, referrals, activity, tenders, events, writingStyle, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
+    [partners, prospects, referrals, activity, tenders, events, writingStyle, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, tasks, sharedDemoHelperState, activeFirmId, persist]
   );
 
   return { ready, error, ...api };
@@ -2011,6 +2026,9 @@ const eventLeads = (e, prospects) => {
   return { leads: mine.length, won: won.length, wonValue: won.reduce((a, p) => a + effectiveDealValue(p), 0) };
 };
 
+// A task is for its owner and whoever created it; other partners never see it in their reminders.
+const taskVisibleTo = (t, me) => !t.responsiblePartner || t.responsiblePartner === me || t.createdBy === me;
+
 function collectReminders(store, me) {
   const items = [];
   (store.events || []).forEach((e) => {
@@ -2047,6 +2065,11 @@ function collectReminders(store, me) {
   store.referrals.forEach((r) => {
     if (r.nextActionDate) {
       items.push({ kind: "referral", id: r.id, title: referralDisplayName(r), action: r.nextAction, date: r.nextActionDate, time: r.nextActionTime || "", ownerId: r.responsiblePartner || null, ref: r });
+    }
+  });
+  (store.tasks || []).forEach((t) => {
+    if (t.date && !t.done && taskVisibleTo(t, me)) {
+      items.push({ kind: "task", id: t.id, title: t.title, action: t.note || "", date: t.date, time: t.time || "", ownerId: t.responsiblePartner || null, ref: t });
     }
   });
   (store.resourcePeople || []).forEach((r) => {
@@ -3551,55 +3574,125 @@ function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, 
   );
 }
 
+function TaskModal({ item, reminder, me, partners, getDayLoad, onSave, onDelete, onClose }) {
+  const mine = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
+  const [f, setF] = useState(() => item || { id: uid(), title: "", note: "", date: reminder?.date || todayISO(), time: "", responsiblePartner: mine, createdBy: mine, done: false });
+  const [err, setErr] = useState("");
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setErr(""); };
+  const load = f.date && getDayLoad ? getDayLoad(f.date, f.id) : 0;
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head"><h3>{item ? "Edit task" : "New task"}</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
+        <div className="sheet-body">
+          <p className="insight-note">A task that isn't tied to a client, prospect or anyone else. It shows in Reminders and on the calendar, and sends you a phone alert.</p>
+          <Field label="Task"><input value={f.title} maxLength={200} onChange={set("title")} placeholder="e.g. Renew practising certificate" /></Field>
+          <div className="row2">
+            <Field label="Date"><input type="date" value={f.date} onChange={set("date")} /></Field>
+            <Field label="Time (optional)"><input type="time" value={f.time || ""} onChange={set("time")} /></Field>
+          </div>
+          {load > 0 && <p className="pick-hint">You already have {load} other reminder{load === 1 ? "" : "s"} that day.</p>}
+          <Field label="Note (optional)"><textarea rows={3} maxLength={1000} value={f.note || ""} onChange={set("note")} /></Field>
+          <Field label="Whose task is it?">
+            <select value={f.responsiblePartner} onChange={set("responsiblePartner")}>
+              {partners.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
+            </select>
+          </Field>
+        </div>
+        <div className="sheet-actions">
+          {err && <p className="save-error">⚠️ {err}</p>}
+          {item && <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => { onDelete(f.id); onClose(); }}>Delete</ConfirmButton>}
+          {item && <button type="button" className="btn btn-ghost" onClick={() => { onSave({ ...f, done: true, doneDate: todayISO() }); onClose(); }}>Mark done</button>}
+          <button type="button" className="btn btn-primary" onClick={() => {
+            if (!f.title.trim()) return setErr("Give the task a name.");
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || "")) return setErr("Pick a date.");
+            onSave({ ...f, title: f.title.trim(), note: (f.note || "").trim(), time: f.time || "" });
+            onClose();
+          }}>{item ? "Update task" : "Save task"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PitchModal({ event, me, partners, onLog, onClose }) {
   const sender = partners.find((p) => p.id === me)?.name || "";
-  const [role, setRole] = useState(event.role === "Speaking" ? "Speaker" : "Speaker");
-  const [to, setTo] = useState(event.contactEmail || "");
+  const [channel, setChannel] = useState("email"); // "email" | "whatsapp"
+  const [role, setRole] = useState("Speaker");
+  const [toEmail, setToEmail] = useState(event.contactEmail || "");
+  const [toPhone, setToPhone] = useState(event.contactPhone || "");
   const [angle, setAngle] = useState("");
   const [profile, setProfile] = useState(null);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [source, setSource] = useState("");
+  // One draft per channel, so switching tabs never loses what you wrote.
+  const [drafts, setDrafts] = useState({ email: null, whatsapp: null });
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [msg, setMsg] = useState("");
   useEffect(() => { loadMyProfile().then(({ data }) => setProfile(data)).catch(() => setProfile(EMPTY_PROFILE)); }, []);
-  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to.trim());
+  const isWa = channel === "whatsapp";
+  const draft = drafts[channel];
+  const setDraft = (patch) => setDrafts((d) => ({ ...d, [channel]: { ...d[channel], ...patch } }));
+  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(toEmail.trim());
+  const waNumber = whatsappDigits(toPhone);
+  const canOpen = isWa ? Boolean(waNumber) : emailOk;
   const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
   const write = async () => {
     setBusy(true); setMsg("");
-    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim() });
-    setSubject(d.subject); setBody(d.body); setSource(d.source); setOpened(false); setBusy(false);
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel });
+    setDrafts((x) => ({ ...x, [channel]: d })); setOpened(false); setBusy(false);
   };
-  const mailto = mailHref({ to, subject, body });
+  const href = !draft ? undefined
+    : isWa ? `https://wa.me/${waNumber}?text=${encodeURIComponent(draft.body)}`
+    : mailHref({ to: toEmail, subject: draft.subject, body: draft.body });
   const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
-  const log = () => { onLog({ id: uid(), date: todayISO(), role, to: to.trim(), subject }); setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false); };
+  const openFile = async (key) => {
+    try { const url = await speakerFileUrl(profile.files[key].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
+  const log = () => {
+    onLog({ id: uid(), date: todayISO(), role, channel, to: isWa ? `+${waNumber}` : toEmail.trim(), subject: draft?.subject || "" });
+    setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false);
+  };
   return (
     <div className="overlay" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head"><h3>Pitch to speak</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
         <div className="sheet-body">
+          <div className="seg-tabs" role="tablist" aria-label="How to send">
+            <button type="button" role="tab" aria-selected={!isWa} className={`seg-tab${!isWa ? " seg-tab-on" : ""}`} onClick={() => { setChannel("email"); setMsg(""); setOpened(false); }}>✉️ Email</button>
+            <button type="button" role="tab" aria-selected={isWa} className={`seg-tab${isWa ? " seg-tab-on" : ""}`} onClick={() => { setChannel("whatsapp"); setMsg(""); setOpened(false); }}>🟢 WhatsApp</button>
+          </div>
           <p className="insight-note">For: {event.title}. You review everything before it goes. Nothing is sent from here.</p>
           {thin && <p className="pick-hint">Your speaker profile is nearly empty, so the draft will be generic. Add your bio and topics in Settings → My speaker profile.</p>}
           <div className="row2">
             <Field label="I want to be a">
               <select value={role} onChange={(e) => setRole(e.target.value)}>{PITCH_ROLES.map((x) => <option key={x}>{x}</option>)}</select>
             </Field>
-            <Field label="Send to"><input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="organiser@example.com" /></Field>
+            {isWa ? (
+              <Field label="WhatsApp number"><input type="tel" value={toPhone} onChange={(e) => setToPhone(e.target.value)} placeholder="+2547…" /></Field>
+            ) : (
+              <Field label="Send to"><input type="email" value={toEmail} onChange={(e) => setToEmail(e.target.value)} placeholder="organiser@example.com" /></Field>
+            )}
           </div>
           <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
-          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : subject ? "Write it again" : "Write the draft"}</button>
-          {subject && (
+          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : draft ? "Write it again" : `Write the ${isWa ? "WhatsApp message" : "draft"}`}</button>
+          {draft && (
             <>
-              <p className="muted-line">{source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
-              <Field label="Subject"><input value={subject} maxLength={160} onChange={(e) => setSubject(e.target.value)} /></Field>
-              <Field label="Message"><textarea rows={12} value={body} maxLength={4000} onChange={(e) => setBody(e.target.value)} /></Field>
-              {files.length > 0 && <p className="pick-hint">Attach these from Settings → My speaker profile: {files.map((x) => profile.files[x.key].name).join(", ")}. Sending with attachments in one tap comes with the Microsoft 365 step.</p>}
+              <p className="muted-line">{draft.source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
+              {!isWa && <Field label="Subject"><input value={draft.subject} maxLength={160} onChange={(e) => setDraft({ subject: e.target.value })} /></Field>}
+              <Field label={isWa ? "WhatsApp message" : "Message"}><textarea rows={isWa ? 8 : 12} value={draft.body} maxLength={4000} onChange={(e) => setDraft({ body: e.target.value })} /></Field>
+              {files.length > 0 && (
+                <>
+                  <p className="pick-hint">{isWa ? "Send the message first, then follow up with your files from WhatsApp. Open one here and share it from your phone:" : "Attach these to the email yourself. Open one here to download it:"}</p>
+                  <div className="pick-actions">
+                    {files.map((x) => <button key={x.key} type="button" className="btn btn-ghost" onClick={() => openFile(x.key)}>{x.label}: {profile.files[x.key].name}</button>)}
+                  </div>
+                </>
+              )}
               <div className="pick-actions">
-                <a className={`btn btn-primary${emailOk ? "" : " disabled"}`} href={emailOk ? mailto : undefined} onClick={() => emailOk && setOpened(true)} aria-disabled={!emailOk}>Open in my email app</a>
-                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(`${subject}\n\n${body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
+                <a className={`btn btn-primary${canOpen ? "" : " disabled"}`} href={canOpen ? href : undefined} target={isWa ? "_blank" : undefined} rel={isWa ? "noopener noreferrer" : undefined} aria-disabled={!canOpen} onClick={() => canOpen && setOpened(true)}>{isWa ? "Open in WhatsApp" : "Open in my email app"}</a>
+                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(isWa ? draft.body : `${draft.subject}\n\n${draft.body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
               </div>
-              {!emailOk && <p className="pick-hint">Add a valid email address above to open it in your email app.</p>}
+              {!canOpen && <p className="pick-hint">{isWa ? "Add a valid phone number with its country code (for example +2547…) to open WhatsApp." : "Add a valid email address above to open it in your email app."}</p>}
               {opened && <button type="button" className="btn btn-ghost" onClick={log}>I sent it — log it</button>}
               {msg && <p className="muted-line" role="status">{msg}</p>}
             </>
@@ -3791,7 +3884,7 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               <button type="button" className="btn btn-ghost" onClick={() => setShowPitch(true)}>✉️ Pitch to speak at this event</button>
             )}
             {(f.pitches || []).length > 0 && (
-              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} to ${x.to} on ${x.date}`).join("; ")}</p>
+              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} by ${x.channel === "whatsapp" ? "WhatsApp" : "email"} to ${x.to} on ${x.date}`).join("; ")}</p>
             )}
             {event && !readOnly && (f.contactName?.trim() || hasContact) && (
               existingRef ? (
@@ -5882,6 +5975,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [openProspect, setOpenProspect] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openReferral, setOpenReferral] = useState(undefined);
   const [openTender, setOpenTender] = useState(undefined);
+  const [openTask, setOpenTask] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openResource, setOpenResource] = useState(undefined); // reminders/calendar only; undefined=closed, null=new, obj=edit
   const [openEvent, setOpenEvent] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [eventSeed, setEventSeed] = useState(null); // event a new prospect/referral is being created from
@@ -6204,17 +6298,17 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     const { kind, id } = alertTarget;
     setAlertTarget(null);
     const k = kind === "retainer" ? "client" : kind.startsWith("event") ? "event" : kind;
-    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events", resource: "reminders" };
-    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events, resource: store.resourcePeople };
+    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events", resource: "reminders", task: "reminders" };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events, resource: store.resourcePeople, task: store.tasks };
     const rec = tabs[k] ? (lists[k] || []).find((x) => x.id === id) : null;
     // Close whatever is open, then show the record (or just the Reminders list if it's gone).
-    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined); setOpenResource(undefined);
+    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined); setOpenResource(undefined); setOpenTask(undefined);
     setCalendarReminder(null);
     setNotifOpen(false);
     if (!rec) { setTab("reminders"); return; }
     setTab(tabs[k]);
-    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent, resource: setOpenResource })[k](rec);
-  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events, store.resourcePeople]);
+    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent, resource: setOpenResource, task: setOpenTask })[k](rec);
+  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events, store.resourcePeople, store.tasks]);
   useEffect(() => {
     if (screenRestoredRef.current || !store.ready || !me) return;
     screenRestoredRef.current = true;
@@ -6429,6 +6523,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           setOpenTender={setOpenTender}
           setOpenReferral={setOpenReferral}
           setOpenResource={setOpenResource}
+          setOpenTask={setOpenTask}
           setProspectPrefill={setProspectPrefill}
           setClientPrefill={setClientPrefill}
           setReferralPrefill={setReferralPrefill}
@@ -7046,6 +7141,19 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         />
       )}
 
+      {openTask !== undefined && (
+        <TaskModal
+          reminder={reminderFor("task")}
+          item={openTask}
+          me={me}
+          partners={store.partners}
+          getDayLoad={getDayLoad}
+          onSave={store.saveTask}
+          onDelete={store.deleteTask}
+          onClose={() => { setCalendarReminder(null); setOpenTask(undefined); }}
+        />
+      )}
+
       {openResource !== undefined && (
         <ResourcePersonModal
           reminder={reminderFor("resource")}
@@ -7185,9 +7293,10 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   );
 }
 
-const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", resource: "Resource person", retainer: "Retainer", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
+const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", resource: "Resource person", retainer: "Retainer", task: "Task", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
 
 const REMINDER_TYPES = [
+  { kind: "task", label: "Task (not linked to anyone)", direct: true },
   { kind: "client", label: "Client", records: (store) => store.clients, name: (c) => c.name },
   { kind: "referral", label: "Referral partner", records: (store) => store.referrals, name: referralDisplayName },
   { kind: "resource", label: "Resource person", records: (store) => store.resourcePeople, name: (r) => r.name },
@@ -7239,7 +7348,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
             <>
               <p className="pick-question">What is this reminder for?</p>
               {REMINDER_TYPES.map((t) => (
-                <button key={t.kind} type="button" className="pick-row" onClick={() => setType(t)}>
+                <button key={t.kind} type="button" className="pick-row" onClick={() => (t.direct ? onPick(t.kind, null) : setType(t))}>
                   <span className="pick-name">{t.label}</span>
                   <span aria-hidden="true">›</span>
                 </button>
@@ -7296,7 +7405,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
   );
 }
 
-function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setOpenResource, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
+function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setOpenResource, setOpenTask, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
   const [filterPartner, setFilterPartner] = useState("all");
   const [dayFilter, setDayFilter] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -7320,6 +7429,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (kind === "tender") setOpenTender(record);
     else if (kind === "referral") setOpenReferral(record);
     else if (kind === "resource") setOpenResource(record);
+    else if (kind === "task") setOpenTask(record);
     else if (kind === "event") setOpenEvent(record);
   };
   const withDiff = collectReminders(store, me)
@@ -7339,6 +7449,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (item.kind === "tender") setOpenTender(item.ref);
     else if (item.kind === "referral") setOpenReferral(item.ref);
     else if (item.kind === "resource") setOpenResource(item.ref);
+    else if (item.kind === "task") setOpenTask(item.ref);
     else if (item.kind.startsWith("event")) setOpenEvent(item.ref);
   };
 
@@ -7362,6 +7473,8 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     } else if (item.kind === "resource") {
       const notesHistory = [...(item.ref.notesHistory || []), { text: `Done: ${item.action}`, date: todayISO(), partnerId: me }];
       store.saveResourcePerson({ ...item.ref, nextAction: "", nextActionDate: "", nextActionTime: "", notesHistory });
+    } else if (item.kind === "task") {
+      store.saveTask({ ...item.ref, done: true, doneDate: todayISO() });
     } else if (item.kind === "event") {
       store.saveEvent({ ...item.ref, status: "Attended" });
     } else if (item.kind === "eventregister") {
@@ -7389,6 +7502,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
       store.saveEvent({ ...e, startDate: newDate, startTime: newTime || "", endDate });
       return;
     }
+    if (item.kind === "task") { store.saveTask({ ...item.ref, date: newDate, time: newTime || "" }); return; }
     if (item.kind === "eventregister") { store.saveEvent({ ...item.ref, registerBy: newDate }); return; }
     if (item.kind === "eventfollow") { store.saveEvent({ ...item.ref, followUpDate: newDate, followUpDone: false }); return; }
     const updated = { ...item.ref, nextActionDate: newDate, nextActionTime: newTime || "" };
@@ -9117,6 +9231,11 @@ export function Style() {
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
       .rel-stamp{ font-size:12px; opacity:.7; margin:4px 0 0; }
       .collapsible .collapsible{ margin-top:6px; }
+      a.btn{ display:inline-flex; align-items:center; justify-content:center; text-align:center; text-decoration:none; box-sizing:border-box; }
+      a.btn.disabled{ opacity:.5; pointer-events:none; }
+      .seg-tabs{ display:flex; gap:6px; background:#eef0f3; border-radius:10px; padding:4px; margin-bottom:10px; }
+      .seg-tab{ flex:1; border:0; background:transparent; border-radius:8px; padding:10px 8px; font:inherit; font-weight:600; color:var(--muted); cursor:pointer; }
+      .seg-tab-on{ background:#fff; color:var(--navy, #0b2a4a); box-shadow:0 1px 3px rgba(0,0,0,.15); }
       .subhead{ margin:16px 0 4px; font-size:14px; }
       .file-slot{ border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; display:flex; flex-direction:column; gap:6px; }
       .file-slot-row{ display:flex; gap:8px; flex-wrap:wrap; }
