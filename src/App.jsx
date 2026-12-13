@@ -6,6 +6,7 @@ import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
 import { parseEventText } from "./lib/ai";
+import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
  *  Bideey — shared BD pipeline for law-firm teams
@@ -2517,6 +2518,138 @@ function WritingStylePage({ store, me }) {
       </Field>
       <button type="button" className="btn btn-primary" onClick={() => { store.saveWritingStyle(me, text.trim()); setDone(true); }}>Save</button>
       {done && <p className="muted-line">Saved.</p>}
+    </>
+  );
+}
+
+function SpeakerProfilePage({ me, activeFirm }) {
+  const [f, setF] = useState(EMPTY_PROFILE);
+  const [shared, setShared] = useState(false);
+  const [state, setState] = useState("loading"); // loading | ready | error
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    let live = true;
+    loadMyProfile()
+      .then(({ data, shared: sh }) => { if (live) { setF({ ...EMPTY_PROFILE, ...data }); setShared(sh); setState("ready"); } })
+      .catch(() => { if (live) setState("error"); });
+    return () => { live = false; };
+  }, []);
+  const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); setMsg(""); };
+  const persist = async (next, nextShared) => {
+    await saveMyProfile(next, nextShared, activeFirm?.id);
+  };
+  const save = async () => {
+    setBusy("save"); setMsg("");
+    try { await persist(f, shared); setMsg("Saved."); } catch { setMsg("Couldn't save. Check your connection and try again."); }
+    setBusy("");
+  };
+  const upload = async (slot, file) => {
+    if (!file) return;
+    setBusy(slot); setMsg("");
+    try {
+      const meta = await uploadSpeakerFile(slot, file);
+      const old = f.files?.[slot]?.path;
+      const next = { ...f, files: { ...f.files, [slot]: meta } };
+      await persist(next, shared);
+      setF(next);
+      if (old) removeSpeakerFile(old);
+      setMsg("File uploaded.");
+    } catch (e) { setMsg(e?.message || "Upload failed."); }
+    setBusy("");
+  };
+  const removeFile = async (slot) => {
+    setBusy(slot); setMsg("");
+    try {
+      const old = f.files?.[slot]?.path;
+      const files = { ...f.files }; delete files[slot];
+      const next = { ...f, files };
+      await persist(next, shared);
+      setF(next);
+      removeSpeakerFile(old);
+    } catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const view = async (slot) => {
+    try { const url = await speakerFileUrl(f.files[slot].path); if (url) window.open(url, "_blank", "noopener"); } catch { setMsg("Couldn't open that file."); }
+  };
+  if (state === "loading") return <p className="muted-line">Loading…</p>;
+  if (state === "error") return <p className="muted-line">Couldn't load your profile. Close this and try again.</p>;
+  return (
+    <>
+      <p className="insight-note">
+        Your speaker profile, used when you pitch to speak at an event. It is private to you. Only your name and the sections you share below can ever be seen by other partners, and your files never are.
+      </p>
+      <Field label="Headline"><input value={f.headline} onChange={set("headline")} maxLength={160} placeholder="e.g. Advocate of the High Court · Technology and AI governance" /></Field>
+      <Field label="Short bio (about 80 words)"><textarea rows={4} value={f.shortBio} onChange={set("shortBio")} maxLength={1200} /></Field>
+      <Field label="Long bio"><textarea rows={8} value={f.longBio} onChange={set("longBio")} maxLength={6000} /></Field>
+      <Field label="Topics I can speak on (one per line)"><textarea rows={5} value={f.topics} onChange={set("topics")} maxLength={2000} placeholder={"AI governance for African regulators\nData protection compliance for SMEs"} /></Field>
+      <Field label="Past talks and panels"><textarea rows={5} value={f.pastTalks} onChange={set("pastTalks")} maxLength={4000} /></Field>
+      <Field label="Why me (one or two lines)"><textarea rows={3} value={f.whyMe} onChange={set("whyMe")} maxLength={1000} /></Field>
+      <Field label="Languages"><input value={f.languages} onChange={set("languages")} maxLength={200} placeholder="English, Kiswahili" /></Field>
+      <Field label="Speaking fee">
+        <select value={f.feeStance} onChange={set("feeStance")}>
+          <option value="">Not stated</option><option>Pro bono</option><option>Negotiable</option><option>Paid</option>
+        </select>
+      </Field>
+      <Field label="Fee note (optional)"><input value={f.feeNote} onChange={set("feeNote")} maxLength={300} placeholder="e.g. Pro bono for NGOs and universities" /></Field>
+      <Field label="Website"><input type="url" value={f.website} onChange={set("website")} placeholder="https://" /></Field>
+      <Field label="LinkedIn"><input type="url" value={f.linkedin} onChange={set("linkedin")} placeholder="https://www.linkedin.com/in/…" /></Field>
+      <h4 className="subhead">Files</h4>
+      {FILE_SLOTS.map((slot) => {
+        const cur = f.files?.[slot.key];
+        return (
+          <div key={slot.key} className="file-slot">
+            <strong>{slot.label}</strong> <span className="muted-line">{slot.hint}</span>
+            {cur ? (
+              <div className="file-slot-row">
+                <button type="button" className="btn btn-ghost" onClick={() => view(slot.key)}>{cur.name}</button>
+                <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => removeFile(slot.key)}>Remove</button>
+              </div>
+            ) : null}
+            <label className="btn btn-ghost file-pick">
+              {busy === slot.key ? "Uploading…" : cur ? "Replace" : "Upload"}
+              <input type="file" hidden disabled={!!busy} accept={slot.key === "headshot" ? "image/jpeg,image/png,image/webp" : ".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"} onChange={(e) => { upload(slot.key, e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+          </div>
+        );
+      })}
+      <label className="check-row">
+        <input type="checkbox" checked={shared} onChange={(e) => { setShared(e.target.checked); setMsg(""); }} />
+        <span>Show my profile text in the Speakers directory (other partners can see it). Files stay private.</span>
+      </label>
+      <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function SpeakersDirectoryPage({ store }) {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState(false);
+  useEffect(() => {
+    let live = true;
+    loadSharedProfiles().then((r) => { if (live) setRows(r); }).catch(() => { if (live) setErr(true); });
+    return () => { live = false; };
+  }, []);
+  if (err) return <p className="muted-line">Couldn't load the directory. Try again shortly.</p>;
+  if (rows === null) return <p className="muted-line">Loading…</p>;
+  if (!rows.length) return <p className="insight-note">No one has shared a speaker profile yet. Partners can share theirs from "My speaker profile".</p>;
+  return (
+    <>
+      <p className="insight-note">Profiles partners chose to share with the firm.</p>
+      {rows.map((r) => {
+        const who = store.partners.find((p) => p.userId === r.userId);
+        return (
+          <div key={r.userId} className="card">
+            <h4>{who?.name || "Partner"}</h4>
+            {r.headline && <p>{r.headline}</p>}
+            {r.shortBio && <p>{r.shortBio}</p>}
+            {r.topics && <p><strong>Topics</strong><br />{r.topics.split("\n").filter(Boolean).slice(0, 12).map((t, i) => <span key={i}>{t}<br /></span>)}</p>}
+            {r.languages && <p className="muted-line">Languages: {r.languages}</p>}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -5272,6 +5405,8 @@ const SETTINGS_PAGES = [
   { key: "referralTypes", label: "Referral Types", desc: "The professions a referral partner can be tagged with", Component: ReferralTypesPage },
   { key: "nextActions", label: "Next Action Templates", desc: "Starter phrases suggested for Next Action, by record type", Component: NextActionTemplatesPage },
   { key: "writingStyle", label: "My writing style", desc: "Sample messages so drafts can sound like you — private to you", Component: WritingStylePage },
+  { key: "speakerProfile", label: "My speaker profile", desc: "Your bio, topics, CV and photo for speaking pitches — private to you", Component: SpeakerProfilePage },
+  { key: "speakers", label: "Speakers directory", desc: "Speaker profiles that partners chose to share with the firm", Component: SpeakersDirectoryPage },
   { key: "resourcePeople", label: "Resource People", desc: "Specialist advisors and execution support to call on — not a pipeline", Component: ResourcePeoplePage },
 ];
 
@@ -8830,6 +8965,11 @@ export function Style() {
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
       .rel-stamp{ font-size:12px; opacity:.7; margin:4px 0 0; }
       .collapsible .collapsible{ margin-top:6px; }
+      .subhead{ margin:16px 0 4px; font-size:14px; }
+      .file-slot{ border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; display:flex; flex-direction:column; gap:6px; }
+      .file-slot-row{ display:flex; gap:8px; flex-wrap:wrap; }
+      .file-slot-row .btn{ max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .file-pick{ align-self:flex-start; cursor:pointer; }
       .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
       .check-row input{ margin-top:3px; flex:none; width:auto; }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
