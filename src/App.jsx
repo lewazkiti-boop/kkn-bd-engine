@@ -5,7 +5,9 @@ import { supabase } from "./lib/supabaseClient";
 import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
-import { parseEventText } from "./lib/ai";
+import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
+import { parseEventText, readEventWebsite, draftSpeakerPitch, PITCH_ROLES } from "./lib/ai";
+import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
  *  Bideey — shared BD pipeline for law-firm teams
@@ -2442,7 +2444,7 @@ function ContactLinkRow({ phone, email }) {
       {phone && <a className="contact-link" href={`tel:${dialDigits}`}>📞 Call</a>}
       {phone && <a className="contact-link" href={`sms:${dialDigits}`}>💬 Message</a>}
       {phone && <a className="contact-link" href={`https://wa.me/${waDigits}`}>🟢 WhatsApp</a>}
-      {email && <a className="contact-link" href={`mailto:${email}`}>✉️ Email</a>}
+      {email && <a className="contact-link" href={mailHref({ to: email })}>✉️ Email</a>}
     </div>
   );
 }
@@ -2503,20 +2505,194 @@ function RelationshipSection({ f, setF, kind }) {
   );
 }
 
-function WritingStylePage({ store, me }) {
-  const saved = (store.writingStyle || {})[me] || "";
-  const [text, setText] = useState(saved);
-  const [done, setDone] = useState(false);
+function WritingStylePage({ store, me, activeFirm }) {
+  const [text, setText] = useState("");
+  const [state, setState] = useState("loading");
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        let t = await loadWritingStyle();
+        if (!t) {
+          // One-time move: a style saved earlier on this device is copied to the account.
+          const local = ((store.writingStyle || {})[me] || "").trim();
+          if (local) { t = local; await saveWritingStyle(local, activeFirm?.id); }
+        }
+        if (live) { setText(t); setState("ready"); }
+      } catch { if (live) setState("error"); }
+    })();
+    return () => { live = false; };
+  }, [me]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (state === "loading") return <p className="muted-line">Loading…</p>;
+  if (state === "error") return <p className="muted-line">Couldn't load your writing style. Close this and try again.</p>;
   return (
     <>
       <p className="insight-note">
-        Paste two or three messages you have actually written — an email, a WhatsApp, a follow-up — so drafts can sound like you. Only you can see this. Leave out client names and confidential details.
+        Paste two or three messages you have actually written — an email, a WhatsApp, a follow-up — so drafts can sound like you. Saved to your account, so it follows you to any device. Only you can see it. Leave out client names and confidential details.
       </p>
       <Field label="My writing style">
-        <textarea rows={10} value={text} onChange={(e) => { setText(e.target.value); setDone(false); }} placeholder={"Hi Wanjiru, great meeting you at the forum. ...\n\n---\n\nDear Mr Otieno, thank you for your time yesterday. ..."} />
+        <textarea rows={10} maxLength={6000} value={text} onChange={(e) => { setText(e.target.value); setMsg(""); }} placeholder={"Hi Wanjiru, great meeting you at the forum. ...\n\n---\n\nDear Mr Otieno, thank you for your time yesterday. ..."} />
       </Field>
-      <button type="button" className="btn btn-primary" onClick={() => { store.saveWritingStyle(me, text.trim()); setDone(true); }}>Save</button>
-      {done && <p className="muted-line">Saved.</p>}
+      <button type="button" className="btn btn-primary" onClick={async () => {
+        try { await saveWritingStyle(text.trim(), activeFirm?.id); setMsg("Saved."); } catch { setMsg("Couldn't save. Try again."); }
+      }}>Save</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function MailAppPage({ activeFirm }) {
+  const [choice, setChoice] = useState(getMailApp());
+  const [msg, setMsg] = useState("");
+  const pick = async (key) => {
+    setChoice(key); setMsg("");
+    try { await setMailApp(key, activeFirm?.id); setMsg("Saved. Every Email button in Bidi will now open this app."); } catch { setMsg("Saved on this phone only."); }
+  };
+  return (
+    <>
+      <p className="insight-note">Choose the app that opens when you tap Email on a contact, referral, client or pitch draft. WhatsApp and Message buttons are not affected.</p>
+      {MAIL_APPS.map((a) => (
+        <label key={a.key} className="check-row">
+          <input type="radio" name="mailapp" checked={choice === a.key} onChange={() => pick(a.key)} />
+          <span><strong>{a.label}</strong>{a.key === "outlook" ? " (default)" : ""}<br /><span className="muted-line">{a.note}</span></span>
+        </label>
+      ))}
+      <p className="pick-hint">Test it: <a className="contact-link" href={mailHref({ subject: "Test from Bidi" }, choice)}>✉️ Open a blank email</a></p>
+      <p className="pick-hint">If nothing happens, that app isn't installed on this phone. Pick another option here.</p>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function SpeakerProfilePage({ me, activeFirm }) {
+  const [f, setF] = useState(EMPTY_PROFILE);
+  const [shared, setShared] = useState(false);
+  const [state, setState] = useState("loading"); // loading | ready | error
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    let live = true;
+    loadMyProfile()
+      .then(({ data, shared: sh }) => { if (live) { setF({ ...EMPTY_PROFILE, ...data }); setShared(sh); setState("ready"); } })
+      .catch(() => { if (live) setState("error"); });
+    return () => { live = false; };
+  }, []);
+  const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); setMsg(""); };
+  const persist = async (next, nextShared) => {
+    await saveMyProfile(next, nextShared, activeFirm?.id);
+  };
+  const save = async () => {
+    setBusy("save"); setMsg("");
+    try { await persist(f, shared); setMsg("Saved."); } catch { setMsg("Couldn't save. Check your connection and try again."); }
+    setBusy("");
+  };
+  const upload = async (slot, file) => {
+    if (!file) return;
+    setBusy(slot); setMsg("");
+    try {
+      const meta = await uploadSpeakerFile(slot, file);
+      const old = f.files?.[slot]?.path;
+      const next = { ...f, files: { ...f.files, [slot]: meta } };
+      await persist(next, shared);
+      setF(next);
+      if (old) removeSpeakerFile(old);
+      setMsg("File uploaded.");
+    } catch (e) { setMsg(e?.message || "Upload failed."); }
+    setBusy("");
+  };
+  const removeFile = async (slot) => {
+    setBusy(slot); setMsg("");
+    try {
+      const old = f.files?.[slot]?.path;
+      const files = { ...f.files }; delete files[slot];
+      const next = { ...f, files };
+      await persist(next, shared);
+      setF(next);
+      removeSpeakerFile(old);
+    } catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const view = async (slot) => {
+    try { const url = await speakerFileUrl(f.files[slot].path); if (url) window.open(url, "_blank", "noopener"); } catch { setMsg("Couldn't open that file."); }
+  };
+  if (state === "loading") return <p className="muted-line">Loading…</p>;
+  if (state === "error") return <p className="muted-line">Couldn't load your profile. Close this and try again.</p>;
+  return (
+    <>
+      <p className="insight-note">
+        Your speaker profile, used when you pitch to speak at an event. It is private to you. Only your name and the sections you share below can ever be seen by other partners, and your files never are.
+      </p>
+      <Field label="Headline"><input value={f.headline} onChange={set("headline")} maxLength={160} placeholder="e.g. Advocate of the High Court · Technology and AI governance" /></Field>
+      <Field label="Short bio (about 80 words)"><textarea rows={4} value={f.shortBio} onChange={set("shortBio")} maxLength={1200} /></Field>
+      <Field label="Long bio"><textarea rows={8} value={f.longBio} onChange={set("longBio")} maxLength={6000} /></Field>
+      <Field label="Topics I can speak on (one per line)"><textarea rows={5} value={f.topics} onChange={set("topics")} maxLength={2000} placeholder={"AI governance for African regulators\nData protection compliance for SMEs"} /></Field>
+      <Field label="Past talks and panels"><textarea rows={5} value={f.pastTalks} onChange={set("pastTalks")} maxLength={4000} /></Field>
+      <Field label="Why me (one or two lines)"><textarea rows={3} value={f.whyMe} onChange={set("whyMe")} maxLength={1000} /></Field>
+      <Field label="Languages"><input value={f.languages} onChange={set("languages")} maxLength={200} placeholder="English, Kiswahili" /></Field>
+      <Field label="Speaking fee">
+        <select value={f.feeStance} onChange={set("feeStance")}>
+          <option value="">Not stated</option><option>Pro bono</option><option>Negotiable</option><option>Paid</option>
+        </select>
+      </Field>
+      <Field label="Fee note (optional)"><input value={f.feeNote} onChange={set("feeNote")} maxLength={300} placeholder="e.g. Pro bono for NGOs and universities" /></Field>
+      <Field label="Website"><input type="url" value={f.website} onChange={set("website")} placeholder="https://" /></Field>
+      <Field label="LinkedIn"><input type="url" value={f.linkedin} onChange={set("linkedin")} placeholder="https://www.linkedin.com/in/…" /></Field>
+      <h4 className="subhead">Files</h4>
+      {FILE_SLOTS.map((slot) => {
+        const cur = f.files?.[slot.key];
+        return (
+          <div key={slot.key} className="file-slot">
+            <strong>{slot.label}</strong> <span className="muted-line">{slot.hint}</span>
+            {cur ? (
+              <div className="file-slot-row">
+                <button type="button" className="btn btn-ghost" onClick={() => view(slot.key)}>{cur.name}</button>
+                <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => removeFile(slot.key)}>Remove</button>
+              </div>
+            ) : null}
+            <label className="btn btn-ghost file-pick">
+              {busy === slot.key ? "Uploading…" : cur ? "Replace" : "Upload"}
+              <input type="file" hidden disabled={!!busy} accept={slot.key === "headshot" ? "image/jpeg,image/png,image/webp" : ".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"} onChange={(e) => { upload(slot.key, e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+          </div>
+        );
+      })}
+      <label className="check-row">
+        <input type="checkbox" checked={shared} onChange={(e) => { setShared(e.target.checked); setMsg(""); }} />
+        <span>Show my profile text in the Speakers directory (other partners can see it). Files stay private.</span>
+      </label>
+      <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function SpeakersDirectoryPage({ store }) {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState(false);
+  useEffect(() => {
+    let live = true;
+    loadSharedProfiles().then((r) => { if (live) setRows(r); }).catch(() => { if (live) setErr(true); });
+    return () => { live = false; };
+  }, []);
+  if (err) return <p className="muted-line">Couldn't load the directory. Try again shortly.</p>;
+  if (rows === null) return <p className="muted-line">Loading…</p>;
+  if (!rows.length) return <p className="insight-note">No one has shared a speaker profile yet. Partners can share theirs from "My speaker profile".</p>;
+  return (
+    <>
+      <p className="insight-note">Profiles partners chose to share with the firm.</p>
+      {rows.map((r) => {
+        const who = store.partners.find((p) => p.userId === r.userId);
+        return (
+          <div key={r.userId} className="card">
+            <h4>{who?.name || "Partner"}</h4>
+            {r.headline && <p>{r.headline}</p>}
+            {r.shortBio && <p>{r.shortBio}</p>}
+            {r.topics && <p><strong>Topics</strong><br />{r.topics.split("\n").filter(Boolean).slice(0, 12).map((t, i) => <span key={i}>{t}<br /></span>)}</p>}
+            {r.languages && <p className="muted-line">Languages: {r.languages}</p>}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -3375,6 +3551,65 @@ function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, 
   );
 }
 
+function PitchModal({ event, me, partners, onLog, onClose }) {
+  const sender = partners.find((p) => p.id === me)?.name || "";
+  const [role, setRole] = useState(event.role === "Speaking" ? "Speaker" : "Speaker");
+  const [to, setTo] = useState(event.contactEmail || "");
+  const [angle, setAngle] = useState("");
+  const [profile, setProfile] = useState(null);
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [source, setSource] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { loadMyProfile().then(({ data }) => setProfile(data)).catch(() => setProfile(EMPTY_PROFILE)); }, []);
+  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to.trim());
+  const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
+  const write = async () => {
+    setBusy(true); setMsg("");
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim() });
+    setSubject(d.subject); setBody(d.body); setSource(d.source); setOpened(false); setBusy(false);
+  };
+  const mailto = mailHref({ to, subject, body });
+  const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
+  const log = () => { onLog({ id: uid(), date: todayISO(), role, to: to.trim(), subject }); setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false); };
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head"><h3>Pitch to speak</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
+        <div className="sheet-body">
+          <p className="insight-note">For: {event.title}. You review everything before it goes. Nothing is sent from here.</p>
+          {thin && <p className="pick-hint">Your speaker profile is nearly empty, so the draft will be generic. Add your bio and topics in Settings → My speaker profile.</p>}
+          <div className="row2">
+            <Field label="I want to be a">
+              <select value={role} onChange={(e) => setRole(e.target.value)}>{PITCH_ROLES.map((x) => <option key={x}>{x}</option>)}</select>
+            </Field>
+            <Field label="Send to"><input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="organiser@example.com" /></Field>
+          </div>
+          <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
+          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : subject ? "Write it again" : "Write the draft"}</button>
+          {subject && (
+            <>
+              <p className="muted-line">{source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
+              <Field label="Subject"><input value={subject} maxLength={160} onChange={(e) => setSubject(e.target.value)} /></Field>
+              <Field label="Message"><textarea rows={12} value={body} maxLength={4000} onChange={(e) => setBody(e.target.value)} /></Field>
+              {files.length > 0 && <p className="pick-hint">Attach these from Settings → My speaker profile: {files.map((x) => profile.files[x.key].name).join(", ")}. Sending with attachments in one tap comes with the Microsoft 365 step.</p>}
+              <div className="pick-actions">
+                <a className={`btn btn-primary${emailOk ? "" : " disabled"}`} href={emailOk ? mailto : undefined} onClick={() => emailOk && setOpened(true)} aria-disabled={!emailOk}>Open in my email app</a>
+                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(`${subject}\n\n${body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
+              </div>
+              {!emailOk && <p className="pick-hint">Add a valid email address above to open it in your email app.</p>}
+              {opened && <button type="button" className="btn btn-ghost" onClick={log}>I sent it — log it</button>}
+              {msg && <p className="muted-line" role="status">{msg}</p>}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PasteEventBox({ f, setF }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -3420,7 +3655,42 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   const [meetKind, setMeetKind] = useState("prospect");
+  const [showPitch, setShowPitch] = useState(false);
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteMsg, setSiteMsg] = useState("");
   const readOnly = Boolean(event) && !canEditEvent(event, me);
+  const readSite = async () => {
+    const url = eventUrl(f.link);
+    if (!url) return;
+    setSiteBusy(true); setSiteMsg("");
+    const r = await readEventWebsite(url);
+    if (r.error) {
+      setSiteMsg(r.error === "bad-url" ? "That web address can't be read. Check it and try again." : "Couldn't read that website. Paste its text into the box at the top instead.");
+    } else {
+      const next = { ...f };
+      let n = 0;
+      ["contactName", "contactEmail", "contactPhone"].forEach((k) => {
+        if (r.fields[k] && !String(f[k] ?? "").trim()) { next[k] = r.fields[k]; n += 1; }
+      });
+      if (r.fields.notes && !String(f.notes ?? "").includes(r.fields.notes)) { next.notes = [f.notes, r.fields.notes].filter(Boolean).join("\n"); }
+      setF(next);
+      const extra = r.emails.filter((e) => e !== next.contactEmail).slice(0, 5);
+      setSiteMsg(
+        !r.emails.length && !r.phones.length
+          ? "No emails or phone numbers found on that site's pages. The contacts may be in an image or loaded by scripts."
+          : `Filled ${n} contact field${n === 1 ? "" : "s"}${n ? "" : " (the ones found were already filled)"}. Check them before saving.${extra.length ? ` Also found: ${extra.join(", ")}.` : ""}`
+      );
+    }
+    setSiteBusy(false);
+  };
+  const logPitch = (entry) => {
+    const pitches = [...(f.pitches || []), entry];
+    const addDays = (iso, d) => { const t = new Date(`${iso}T00:00:00`); t.setDate(t.getDate() + d); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
+    const followUp = !f.followUpDate ? { followUpDate: addDays(todayISO(), 10), followUpAction: "Follow up on speaking pitch", followUpDone: false } : {};
+    const next = { ...f, pitches, role: "Speaking", ...followUp };
+    setF(next);
+    onSave({ ...event, pitches, ...(event.role !== "Speaking" ? { role: "Speaking" } : {}), ...followUp });
+  };
   const toggleId = (key, id) => {
     const cur = f[key] || [];
     setF({ ...f, [key]: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
@@ -3511,6 +3781,18 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               </Field>
             </div>
             <ContactLinkRow phone={f.contactPhone} email={f.contactEmail} />
+            {!readOnly && eventUrl(f.link) && (
+              <>
+                <button type="button" className="btn btn-ghost" disabled={siteBusy} onClick={readSite}>{siteBusy ? "Reading the website…" : "🌐 Read the website for contacts"}</button>
+                {siteMsg && <p className="pick-hint" role="status">{siteMsg}</p>}
+              </>
+            )}
+            {event && !readOnly && (
+              <button type="button" className="btn btn-ghost" onClick={() => setShowPitch(true)}>✉️ Pitch to speak at this event</button>
+            )}
+            {(f.pitches || []).length > 0 && (
+              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} to ${x.to} on ${x.date}`).join("; ")}</p>
+            )}
             {event && !readOnly && (f.contactName?.trim() || hasContact) && (
               existingRef ? (
                 <button type="button" className="btn btn-ghost" onClick={() => onOpenReferral(existingRef)}>Already a referral partner: {existingRef.name} (open)</button>
@@ -3653,6 +3935,7 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
           </div>
         )}
       </div>
+      {showPitch && <PitchModal event={f} me={me} partners={partners} onLog={logPitch} onClose={() => setShowPitch(false)} />}
     </div>
   );
 }
@@ -5272,6 +5555,9 @@ const SETTINGS_PAGES = [
   { key: "referralTypes", label: "Referral Types", desc: "The professions a referral partner can be tagged with", Component: ReferralTypesPage },
   { key: "nextActions", label: "Next Action Templates", desc: "Starter phrases suggested for Next Action, by record type", Component: NextActionTemplatesPage },
   { key: "writingStyle", label: "My writing style", desc: "Sample messages so drafts can sound like you — private to you", Component: WritingStylePage },
+  { key: "mailApp", label: "My email app", desc: "Which app opens when you tap Email — Outlook by default", Component: MailAppPage },
+  { key: "speakerProfile", label: "My speaker profile", desc: "Your bio, topics, CV and photo for speaking pitches — private to you", Component: SpeakerProfilePage },
+  { key: "speakers", label: "Speakers directory", desc: "Speaker profiles that partners chose to share with the firm", Component: SpeakersDirectoryPage },
   { key: "resourcePeople", label: "Resource People", desc: "Specialist advisors and execution support to call on — not a pipeline", Component: ResourcePeoplePage },
 ];
 
@@ -5842,6 +6128,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   };
 
   const sessionUserId = session?.user?.id || "";
+  useEffect(() => { if (sessionUserId) syncMailApp(); }, [sessionUserId]);
   const sessionUserEmail = session?.user?.email || "";
   const currentUserPartnerId = sessionUserId ? `user-${sessionUserId}` : "";
   const currentUserAppRole = membershipRoleToAppRole(membershipRole);
@@ -8830,6 +9117,11 @@ export function Style() {
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
       .rel-stamp{ font-size:12px; opacity:.7; margin:4px 0 0; }
       .collapsible .collapsible{ margin-top:6px; }
+      .subhead{ margin:16px 0 4px; font-size:14px; }
+      .file-slot{ border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; display:flex; flex-direction:column; gap:6px; }
+      .file-slot-row{ display:flex; gap:8px; flex-wrap:wrap; }
+      .file-slot-row .btn{ max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .file-pick{ align-self:flex-start; cursor:pointer; }
       .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
       .check-row input{ margin-top:3px; flex:none; width:auto; }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }

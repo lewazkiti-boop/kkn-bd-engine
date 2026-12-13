@@ -1,0 +1,135 @@
+import { supabase } from "./supabaseClient";
+
+const isDemo = import.meta.env.VITE_APP_MODE === "demo";
+const DEMO_KEY = "bidi-demo-speaker-profile";
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const FILE_RULES = {
+  headshot: { types: ["image/jpeg", "image/png", "image/webp"], label: "a JPG, PNG or WebP image" },
+  cv: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
+  onePager: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
+};
+export const FILE_SLOTS = [
+  { key: "headshot", label: "Headshot", hint: "A clear, recent photo" },
+  { key: "cv", label: "CV", hint: "PDF or Word, up to 5 MB" },
+  { key: "onePager", label: "Speaker one-pager", hint: "Optional. Topics, past talks, how to book you" },
+];
+
+export const EMPTY_PROFILE = {
+  headline: "", shortBio: "", longBio: "", topics: "", pastTalks: "", whyMe: "",
+  languages: "", feeStance: "", feeNote: "", website: "", linkedin: "", files: {},
+};
+
+const clip = (v, n) => String(v ?? "").slice(0, n);
+const safeUrl = (v) => (/^https?:\/\/\S+$/i.test(String(v || "").trim()) ? String(v).trim().slice(0, 300) : "");
+const safeName = (n) => String(n || "file").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 80) || "file";
+
+/** Whitelist what is read from or written to the database. */
+export function cleanProfile(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const files = {};
+  FILE_SLOTS.forEach(({ key }) => {
+    const f = r.files?.[key];
+    if (f && typeof f.path === "string" && f.path.length < 300) files[key] = { path: f.path, name: safeName(f.name) };
+  });
+  return {
+    headline: clip(r.headline, 160), shortBio: clip(r.shortBio, 1200), longBio: clip(r.longBio, 6000),
+    topics: clip(r.topics, 2000), pastTalks: clip(r.pastTalks, 4000), whyMe: clip(r.whyMe, 1000),
+    languages: clip(r.languages, 200), feeStance: ["", "Pro bono", "Negotiable", "Paid"].includes(r.feeStance) ? r.feeStance : "",
+    feeNote: clip(r.feeNote, 300), website: safeUrl(r.website), linkedin: safeUrl(r.linkedin), files,
+  };
+}
+
+async function currentUser() {
+  const { data } = await supabase.auth.getUser();
+  return data?.user || null;
+}
+
+export async function loadMyProfile() {
+  if (isDemo) {
+    try {
+      const j = JSON.parse(localStorage.getItem(DEMO_KEY) || "null");
+      return { data: cleanProfile(j?.data), shared: !!j?.shared };
+    } catch { return { data: cleanProfile({}), shared: false }; }
+  }
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { data, error } = await supabase.from("speaker_profiles").select("data, shared").eq("user_id", user.id).maybeSingle();
+  if (error) throw error;
+  return { data: cleanProfile(data?.data), shared: !!data?.shared };
+}
+
+export async function saveMyProfile(data, shared, firmId) {
+  const clean = cleanProfile(data);
+  if (isDemo) { localStorage.setItem(DEMO_KEY, JSON.stringify({ data: clean, shared: !!shared })); return; }
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { error } = await supabase.from("speaker_profiles").upsert(
+    { user_id: user.id, firm_id: firmId, data: clean, shared: !!shared, updated_at: new Date().toISOString() },
+    { onConflict: "user_id" }
+  );
+  if (error) throw error;
+}
+
+/** Upload one file into the owner's private folder. Returns {path, name} to store on the profile. */
+export async function uploadSpeakerFile(slot, file) {
+  const rule = FILE_RULES[slot];
+  if (!rule) throw new Error("Unknown file type");
+  if (!rule.types.includes(file.type)) throw new Error(`Please choose ${rule.label}.`);
+  if (file.size > MAX_FILE_BYTES) throw new Error("That file is over 5 MB. Please choose a smaller one.");
+  if (isDemo) throw new Error("Uploads are switched off in the demo.");
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const ext = (file.name.split(".").pop() || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 5).toLowerCase();
+  const path = `${user.id}/${slot}-${Date.now()}.${ext}`;
+  const { error } = await supabase.storage.from("speaker-files").upload(path, file, { contentType: file.type, upsert: false });
+  if (error) throw error;
+  return { path, name: safeName(file.name) };
+}
+
+export async function removeSpeakerFile(path) {
+  if (isDemo || !path) return;
+  await supabase.storage.from("speaker-files").remove([path]);
+}
+
+/** A short-lived link for viewing a file; only works for its owner. */
+export async function speakerFileUrl(path) {
+  if (isDemo || !path) return "";
+  const { data, error } = await supabase.storage.from("speaker-files").createSignedUrl(path, 300);
+  if (error) throw error;
+  return data?.signedUrl || "";
+}
+
+/** Profiles that partners chose to share. Own profile is excluded. */
+export async function loadSharedProfiles() {
+  if (isDemo) return [];
+  const user = await currentUser();
+  const { data, error } = await supabase.from("speaker_profiles").select("user_id, data, updated_at").eq("shared", true);
+  if (error) throw error;
+  return (data || []).filter((r) => r.user_id !== user?.id).map((r) => {
+    const d = cleanProfile(r.data);
+    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {} }; // files never leave the owner
+  });
+}
+
+// ---- Writing style: private to the user, kept in their account so it follows them across devices ----
+const STYLE_KEY = "bidi-demo-writing-style";
+export async function loadWritingStyle() {
+  if (isDemo) return localStorage.getItem(STYLE_KEY) || "";
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { data, error } = await supabase.from("user_private").select("data").eq("user_id", user.id).maybeSingle();
+  if (error) throw error;
+  return clip(data?.data?.writingStyle, 6000);
+}
+export async function saveWritingStyle(text, firmId) {
+  const clean = clip(text, 6000);
+  if (isDemo) { localStorage.setItem(STYLE_KEY, clean); return; }
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { data: cur } = await supabase.from("user_private").select("data").eq("user_id", user.id).maybeSingle();
+  const { error } = await supabase.from("user_private").upsert(
+    { user_id: user.id, firm_id: firmId, data: { ...(cur?.data || {}), writingStyle: clean }, updated_at: new Date().toISOString() },
+    { onConflict: "user_id" }
+  );
+  if (error) throw error;
+}
