@@ -44,3 +44,20 @@ create policy "Owner updates own speaker files" on storage.objects for update to
 drop policy if exists "Owner deletes own speaker files" on storage.objects;
 create policy "Owner deletes own speaker files" on storage.objects for delete to authenticated
   using (bucket_id = 'speaker-files' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Private per-user data that must follow the person across devices (e.g. writing style). Owner only.
+create table if not exists user_private (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  firm_id     text not null references firms(id) on delete cascade,
+  data        jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now()
+);
+alter table user_private enable row level security;
+drop policy if exists "Owner manages own private data" on user_private;
+create policy "Owner manages own private data" on user_private
+  for all to authenticated
+  using (user_id = auth.uid())
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from firm_members fm where fm.user_id = auth.uid() and fm.firm_id = user_private.firm_id)
+  );

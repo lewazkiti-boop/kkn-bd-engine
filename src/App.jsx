@@ -5,8 +5,8 @@ import { supabase } from "./lib/supabaseClient";
 import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
-import { parseEventText } from "./lib/ai";
-import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles } from "./lib/speaker";
+import { parseEventText, readEventWebsite, draftSpeakerPitch, PITCH_ROLES } from "./lib/ai";
+import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
  *  Bideey — shared BD pipeline for law-firm teams
@@ -2504,20 +2504,39 @@ function RelationshipSection({ f, setF, kind }) {
   );
 }
 
-function WritingStylePage({ store, me }) {
-  const saved = (store.writingStyle || {})[me] || "";
-  const [text, setText] = useState(saved);
-  const [done, setDone] = useState(false);
+function WritingStylePage({ store, me, activeFirm }) {
+  const [text, setText] = useState("");
+  const [state, setState] = useState("loading");
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        let t = await loadWritingStyle();
+        if (!t) {
+          // One-time move: a style saved earlier on this device is copied to the account.
+          const local = ((store.writingStyle || {})[me] || "").trim();
+          if (local) { t = local; await saveWritingStyle(local, activeFirm?.id); }
+        }
+        if (live) { setText(t); setState("ready"); }
+      } catch { if (live) setState("error"); }
+    })();
+    return () => { live = false; };
+  }, [me]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (state === "loading") return <p className="muted-line">Loading…</p>;
+  if (state === "error") return <p className="muted-line">Couldn't load your writing style. Close this and try again.</p>;
   return (
     <>
       <p className="insight-note">
-        Paste two or three messages you have actually written — an email, a WhatsApp, a follow-up — so drafts can sound like you. Only you can see this. Leave out client names and confidential details.
+        Paste two or three messages you have actually written — an email, a WhatsApp, a follow-up — so drafts can sound like you. Saved to your account, so it follows you to any device. Only you can see it. Leave out client names and confidential details.
       </p>
       <Field label="My writing style">
-        <textarea rows={10} value={text} onChange={(e) => { setText(e.target.value); setDone(false); }} placeholder={"Hi Wanjiru, great meeting you at the forum. ...\n\n---\n\nDear Mr Otieno, thank you for your time yesterday. ..."} />
+        <textarea rows={10} maxLength={6000} value={text} onChange={(e) => { setText(e.target.value); setMsg(""); }} placeholder={"Hi Wanjiru, great meeting you at the forum. ...\n\n---\n\nDear Mr Otieno, thank you for your time yesterday. ..."} />
       </Field>
-      <button type="button" className="btn btn-primary" onClick={() => { store.saveWritingStyle(me, text.trim()); setDone(true); }}>Save</button>
-      {done && <p className="muted-line">Saved.</p>}
+      <button type="button" className="btn btn-primary" onClick={async () => {
+        try { await saveWritingStyle(text.trim(), activeFirm?.id); setMsg("Saved."); } catch { setMsg("Couldn't save. Try again."); }
+      }}>Save</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
     </>
   );
 }
@@ -3508,6 +3527,65 @@ function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, 
   );
 }
 
+function PitchModal({ event, me, partners, onLog, onClose }) {
+  const sender = partners.find((p) => p.id === me)?.name || "";
+  const [role, setRole] = useState(event.role === "Speaking" ? "Speaker" : "Speaker");
+  const [to, setTo] = useState(event.contactEmail || "");
+  const [angle, setAngle] = useState("");
+  const [profile, setProfile] = useState(null);
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [source, setSource] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { loadMyProfile().then(({ data }) => setProfile(data)).catch(() => setProfile(EMPTY_PROFILE)); }, []);
+  const emailOk = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to.trim());
+  const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
+  const write = async () => {
+    setBusy(true); setMsg("");
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim() });
+    setSubject(d.subject); setBody(d.body); setSource(d.source); setOpened(false); setBusy(false);
+  };
+  const mailto = `mailto:${encodeURIComponent(to.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
+  const log = () => { onLog({ id: uid(), date: todayISO(), role, to: to.trim(), subject }); setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false); };
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head"><h3>Pitch to speak</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
+        <div className="sheet-body">
+          <p className="insight-note">For: {event.title}. You review everything before it goes. Nothing is sent from here.</p>
+          {thin && <p className="pick-hint">Your speaker profile is nearly empty, so the draft will be generic. Add your bio and topics in Settings → My speaker profile.</p>}
+          <div className="row2">
+            <Field label="I want to be a">
+              <select value={role} onChange={(e) => setRole(e.target.value)}>{PITCH_ROLES.map((x) => <option key={x}>{x}</option>)}</select>
+            </Field>
+            <Field label="Send to"><input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="organiser@example.com" /></Field>
+          </div>
+          <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
+          <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : subject ? "Write it again" : "Write the draft"}</button>
+          {subject && (
+            <>
+              <p className="muted-line">{source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
+              <Field label="Subject"><input value={subject} maxLength={160} onChange={(e) => setSubject(e.target.value)} /></Field>
+              <Field label="Message"><textarea rows={12} value={body} maxLength={4000} onChange={(e) => setBody(e.target.value)} /></Field>
+              {files.length > 0 && <p className="pick-hint">Attach these from Settings → My speaker profile: {files.map((x) => profile.files[x.key].name).join(", ")}. Sending with attachments in one tap comes with the Microsoft 365 step.</p>}
+              <div className="pick-actions">
+                <a className={`btn btn-primary${emailOk ? "" : " disabled"}`} href={emailOk ? mailto : undefined} onClick={() => emailOk && setOpened(true)} aria-disabled={!emailOk}>Open in my email app</a>
+                <button type="button" className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(`${subject}\n\n${body}`).then(() => setMsg("Copied."), () => setMsg("Couldn't copy. Select the text and copy it.")); }}>Copy</button>
+              </div>
+              {!emailOk && <p className="pick-hint">Add a valid email address above to open it in your email app.</p>}
+              {opened && <button type="button" className="btn btn-ghost" onClick={log}>I sent it — log it</button>}
+              {msg && <p className="muted-line" role="status">{msg}</p>}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PasteEventBox({ f, setF }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -3553,7 +3631,42 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
   const [meetKind, setMeetKind] = useState("prospect");
+  const [showPitch, setShowPitch] = useState(false);
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteMsg, setSiteMsg] = useState("");
   const readOnly = Boolean(event) && !canEditEvent(event, me);
+  const readSite = async () => {
+    const url = eventUrl(f.link);
+    if (!url) return;
+    setSiteBusy(true); setSiteMsg("");
+    const r = await readEventWebsite(url);
+    if (r.error) {
+      setSiteMsg(r.error === "bad-url" ? "That web address can't be read. Check it and try again." : "Couldn't read that website. Paste its text into the box at the top instead.");
+    } else {
+      const next = { ...f };
+      let n = 0;
+      ["contactName", "contactEmail", "contactPhone"].forEach((k) => {
+        if (r.fields[k] && !String(f[k] ?? "").trim()) { next[k] = r.fields[k]; n += 1; }
+      });
+      if (r.fields.notes && !String(f.notes ?? "").includes(r.fields.notes)) { next.notes = [f.notes, r.fields.notes].filter(Boolean).join("\n"); }
+      setF(next);
+      const extra = r.emails.filter((e) => e !== next.contactEmail).slice(0, 5);
+      setSiteMsg(
+        !r.emails.length && !r.phones.length
+          ? "No emails or phone numbers found on that site's pages. The contacts may be in an image or loaded by scripts."
+          : `Filled ${n} contact field${n === 1 ? "" : "s"}${n ? "" : " (the ones found were already filled)"}. Check them before saving.${extra.length ? ` Also found: ${extra.join(", ")}.` : ""}`
+      );
+    }
+    setSiteBusy(false);
+  };
+  const logPitch = (entry) => {
+    const pitches = [...(f.pitches || []), entry];
+    const addDays = (iso, d) => { const t = new Date(`${iso}T00:00:00`); t.setDate(t.getDate() + d); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`; };
+    const followUp = !f.followUpDate ? { followUpDate: addDays(todayISO(), 10), followUpAction: "Follow up on speaking pitch", followUpDone: false } : {};
+    const next = { ...f, pitches, role: "Speaking", ...followUp };
+    setF(next);
+    onSave({ ...event, pitches, ...(event.role !== "Speaking" ? { role: "Speaking" } : {}), ...followUp });
+  };
   const toggleId = (key, id) => {
     const cur = f[key] || [];
     setF({ ...f, [key]: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
@@ -3644,6 +3757,18 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               </Field>
             </div>
             <ContactLinkRow phone={f.contactPhone} email={f.contactEmail} />
+            {!readOnly && eventUrl(f.link) && (
+              <>
+                <button type="button" className="btn btn-ghost" disabled={siteBusy} onClick={readSite}>{siteBusy ? "Reading the website…" : "🌐 Read the website for contacts"}</button>
+                {siteMsg && <p className="pick-hint" role="status">{siteMsg}</p>}
+              </>
+            )}
+            {event && !readOnly && (
+              <button type="button" className="btn btn-ghost" onClick={() => setShowPitch(true)}>✉️ Pitch to speak at this event</button>
+            )}
+            {(f.pitches || []).length > 0 && (
+              <p className="pick-hint">Pitches sent: {(f.pitches || []).map((x) => `${x.role} to ${x.to} on ${x.date}`).join("; ")}</p>
+            )}
             {event && !readOnly && (f.contactName?.trim() || hasContact) && (
               existingRef ? (
                 <button type="button" className="btn btn-ghost" onClick={() => onOpenReferral(existingRef)}>Already a referral partner: {existingRef.name} (open)</button>
@@ -3786,6 +3911,7 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
           </div>
         )}
       </div>
+      {showPitch && <PitchModal event={f} me={me} partners={partners} onLog={logPitch} onClose={() => setShowPitch(false)} />}
     </div>
   );
 }

@@ -110,3 +110,26 @@ export async function loadSharedProfiles() {
     return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {} }; // files never leave the owner
   });
 }
+
+// ---- Writing style: private to the user, kept in their account so it follows them across devices ----
+const STYLE_KEY = "bidi-demo-writing-style";
+export async function loadWritingStyle() {
+  if (isDemo) return localStorage.getItem(STYLE_KEY) || "";
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { data, error } = await supabase.from("user_private").select("data").eq("user_id", user.id).maybeSingle();
+  if (error) throw error;
+  return clip(data?.data?.writingStyle, 6000);
+}
+export async function saveWritingStyle(text, firmId) {
+  const clean = clip(text, 6000);
+  if (isDemo) { localStorage.setItem(STYLE_KEY, clean); return; }
+  const user = await currentUser();
+  if (!user) throw new Error("Sign in first");
+  const { data: cur } = await supabase.from("user_private").select("data").eq("user_id", user.id).maybeSingle();
+  const { error } = await supabase.from("user_private").upsert(
+    { user_id: user.id, firm_id: firmId, data: { ...(cur?.data || {}), writingStyle: clean }, updated_at: new Date().toISOString() },
+    { onConflict: "user_id" }
+  );
+  if (error) throw error;
+}
