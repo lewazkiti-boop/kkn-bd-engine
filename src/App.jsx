@@ -9,6 +9,7 @@ import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/
 import { extractPdfText } from "./lib/tenderParse";
 import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
 import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
+import { cleanDocuments, uploadTenderDoc, removeTenderDocs, tenderDocUrl } from "./lib/tenderDocs";
 
 /* ------------------------------------------------------------------ *
  *  Bideey — shared BD pipeline for law-firm teams
@@ -3704,7 +3705,8 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   );
 }
 
-function PasteTenderBox({ f, setF, setShowContact }) {
+function PasteTenderBox({ f, setF, setShowContact, attachFile }) {
+  const [keep, setKeep] = useState(true);
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
   const [fileInfo, setFileInfo] = useState("");
@@ -3743,10 +3745,14 @@ function PasteTenderBox({ f, setF, setShowContact }) {
       if (t.replace(/\s/g, "").length < 80) {
         setMsg("This PDF has no readable text. It is probably a scan. Paste the key text instead, or use a text version of the PDF.");
       } else {
-        setFileInfo(`Read ${pages} page${pages === 1 ? "" : "s"} from ${file.name.slice(0, 60)}. It stays on your phone; only the text is read.`);
+        setFileInfo(`Read ${pages} page${pages === 1 ? "" : "s"} from ${file.name.slice(0, 60)}.${keep ? "" : " It stays on your phone; only the text is read."}`);
         apply(await parseTenderInput({ text: t }));
       }
-    } catch { setMsg("Couldn't open that PDF. It may be damaged or password protected."); }
+    } catch { setMsg("Couldn't open that PDF. It may be damaged or password protected."); setBusy(""); return; }
+    if (keep && attachFile) {
+      try { await attachFile(file); setFileInfo((i) => `${i} The PDF is also kept on this tender.`); }
+      catch (e) { setFileInfo((i) => `${i} Not kept: ${e?.message || "upload failed"}`); }
+    }
     setBusy("");
   };
   const fromLink = async () => {
@@ -3767,12 +3773,51 @@ function PasteTenderBox({ f, setF, setShowContact }) {
         {busy === "file" ? "Reading the PDF…" : "Upload tender PDF"}
         <input type="file" hidden disabled={!!busy} accept="application/pdf,.pdf" onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
       </label>
+      <label className="check-row"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Also keep the PDF on this tender</label>
       {fileInfo && <p className="pick-hint">{fileInfo}</p>}
       <Field label="Or a link to the tender"><input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" /></Field>
       <button type="button" className="btn btn-ghost" disabled={!!busy || !validUrl} onClick={fromLink}>{busy === "link" ? "Reading the link…" : "Read the link"}</button>
       <Field label="Or paste the text"><textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste the tender notice here" /></Field>
       <button type="button" className="btn btn-ghost" disabled={!!busy || !text.trim()} onClick={fromText}>{busy === "text" ? "Reading…" : "Fill the form from this text"}</button>
       {msg && <p className="muted-line" role="status">{msg}</p>}
+    </CollapsibleSection>
+  );
+}
+
+function TenderDocs({ f, setF, removedRef, attachFile, error }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const docs = cleanDocuments(f.documents);
+  const add = async (file) => {
+    if (!file) return;
+    setBusy(true); setMsg("");
+    try { await attachFile(file); } catch (e) { setMsg(e?.message || "Couldn't upload that file."); }
+    setBusy(false);
+  };
+  const open = async (d) => {
+    try { const url = await tenderDocUrl(d.path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Documents aren't available in the demo."); }
+    catch { setMsg("Couldn't open that file."); }
+  };
+  const drop = (d) => {
+    removedRef.current = [...removedRef.current, d.path];
+    setF({ ...f, documents: docs.filter((x) => x.path !== d.path) });
+  };
+  return (
+    <CollapsibleSection title={`📎 Tender documents${docs.length ? ` (${docs.length})` : ""}`} defaultOpen={docs.length > 0}>
+      <p className="muted-line">Keep the tender document and addenda here, so the whole firm can open them. Files are private to the firm.</p>
+      {docs.map((d) => (
+        <div key={d.path} className="file-slot">
+          <button type="button" className="btn btn-ghost" onClick={() => open(d)}>📄 {d.name}</button>
+          <span className="pick-hint">{d.size ? `${(d.size / 1048576).toFixed(1)} MB` : ""}{d.addedAt ? ` · added ${d.addedAt}` : ""}</span>
+          <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => drop(d)}>Remove</ConfirmButton>
+        </div>
+      ))}
+      <label className="btn btn-ghost file-pick">
+        {busy ? "Uploading…" : "Add a document"}
+        <input type="file" hidden disabled={busy || docs.length >= 20} accept="application/pdf,.pdf,.docx,.xlsx,image/jpeg,image/png" onChange={(e) => { add(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+      <p className="pick-hint">PDF, Word, Excel or a photo, up to 25 MB each. Removed files are deleted when you tap Save.</p>
+      {(msg || error) && <p className="muted-line" role="status">{msg || error}</p>}
     </CollapsibleSection>
   );
 }
@@ -4698,6 +4743,11 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
   ), reminder, partners, me);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const [saveError, setSaveError] = useState("");
+  const removedRef = useRef([]);
+  const attachFile = async (file) => {
+    const rec = await uploadTenderDoc(f.id, file);
+    setF((cur) => ({ ...cur, documents: [...cleanDocuments(cur.documents), rec] }));
+  };
   const [showContact, setShowContact] = useState(Boolean(tender?.contactPhone || tender?.contactEmail));
   const setScore = (k) => (e) => setF({ ...f, scores: { ...f.scores, [k]: Number(e.target.value) } });
   const total = tenderScore(f);
@@ -4770,7 +4820,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
         <div className="sheet-body">
           <DraftBanner draft={draft} />
           <CalendarReminderNote reminder={reminder} existing={Boolean(tender)} />
-          {!tender && <PasteTenderBox f={f} setF={setF} setShowContact={setShowContact} />}
+          {!tender && <PasteTenderBox f={f} setF={setF} setShowContact={setShowContact} attachFile={attachFile} />}
           {voiceSupported && (
             voiceFillOpen ? (
               <VoiceFillPanel fields={TENDER_VOICE_FIELDS} f={f} setF={setF} onExit={() => setVoiceFillOpen(false)} />
@@ -5000,6 +5050,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
             </div>
           )}
 
+          <TenderDocs f={f} setF={setF} removedRef={removedRef} attachFile={attachFile} />
           <HistoryLog history={f.stageHistory} partners={partners} stageLabel={stageLabel} />
           <NoteLog notes={f.notesHistory} partners={partners} />
           <VoiceField
@@ -5014,7 +5065,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
         <div className="sheet-actions">
           {saveError && <p className="save-error">⚠️ {saveError}</p>}
           {tender && (
-            <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => { onDelete(f.id); draft.clearDraft(); onClose(); }}>
+            <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => { removeTenderDocs(cleanDocuments(f.documents).map((d) => d.path).concat(removedRef.current)).catch(() => {}); onDelete(f.id); draft.clearDraft(); onClose(); }}>
               Delete
             </ConfirmButton>
           )}
@@ -5041,7 +5092,8 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
               const nextNotesHistory = noteText
                 ? [...(f.notesHistory || []), { text: noteText, date: todayISO(), partnerId: me }]
                 : f.notesHistory || [];
-              const saved = { ...f, notes: "", notesHistory: nextNotesHistory, stageHistory: nextHistory };
+              const saved = { ...f, documents: cleanDocuments(f.documents), notes: "", notesHistory: nextNotesHistory, stageHistory: nextHistory };
+              removeTenderDocs(removedRef.current).catch(() => {});
               onSave(saved);
               draft.clearDraft();
               markSeen?.(f.id, nextHistory.length + nextNotesHistory.length);
@@ -9314,6 +9366,8 @@ export function Style() {
       .subhead{ margin:16px 0 4px; font-size:14px; }
       .file-slot{ border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; display:flex; flex-direction:column; gap:6px; }
       .file-slot-row{ display:flex; gap:8px; flex-wrap:wrap; }
+      .check-row{ display:flex; align-items:center; gap:8px; font-size:14px; margin:6px 0; }
+      .check-row input{ width:auto; }
       .file-slot-row .btn{ max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .file-pick{ align-self:flex-start; cursor:pointer; }
       .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
