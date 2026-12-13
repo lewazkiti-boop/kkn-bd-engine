@@ -337,6 +337,8 @@ function ensureClientsForWonProspects(prospects, clients, firmId = DEFAULT_FIRM_
         nextActionDate: "",
         notes: "",
         notesHistory: [],
+        // What you learned about them while pursuing the work carries over; AI use stays off for clients.
+        relHowMet: p.relHowMet || "", relCares: p.relCares || "", relPersonal: p.relPersonal || "", relHistory: p.relHistory || "", relPromises: p.relPromises || "",
       });
     });
   return result;
@@ -1044,6 +1046,7 @@ function useStorage(activeFirmId) {
   const [vault, setVault] = useState({});
   const [clients, setClients] = useState([]);
   const [events, setEvents] = useState([]);
+  const [writingStyle, setWritingStyle] = useState({});
   const [error, setError] = useState(null);
   // Personal (per-device) "have I opened this since it last changed" maps — power the update badges.
   const [seenProspects, setSeenProspects] = useState({});
@@ -1087,7 +1090,7 @@ function useStorage(activeFirmId) {
         const defaultCosts = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.defaultCost]));
         const defaultTargets = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.target]));
         const defaultPartners = activeFirmId === "demo" ? DEMO_PARTNERS : activeFirmId === DEFAULT_FIRM_ID ? DEFAULT_PARTNERS : [];
-        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev] = await Promise.all([
+        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev, wsty] = await Promise.all([
           safe("kkn-partners", defaultPartners),
           safe("kkn-prospects", []),
           safe("kkn-referrals", []),
@@ -1110,6 +1113,7 @@ function useStorage(activeFirmId) {
           safe("kkn-resource-people", []),
           safe("kkn-demo-helper-state", {}),
           safe("kkn-events", []),
+          safe("writing-style", {}, false),
         ]);
         setPartners(pt);
         setProspects(pr);
@@ -1117,6 +1121,7 @@ function useStorage(activeFirmId) {
         setActivity(ac);
         setTenders(td);
         setEvents(Array.isArray(ev) ? ev : []);
+        setWritingStyle(wsty && typeof wsty === "object" && !Array.isArray(wsty) ? wsty : {});
         setVault(vl);
         // Backfills any won prospect that's missing a matching client — covers historical data
         // saved before this rule existed, on top of the live path in saveProspect that already
@@ -1164,6 +1169,7 @@ function useStorage(activeFirmId) {
       activity,
       tenders,
       events,
+      writingStyle,
       vault,
       clients,
       seenProspects,
@@ -1432,6 +1438,13 @@ function useStorage(activeFirmId) {
         setTenders(next);
         persist("kkn-tenders", next);
       },
+      saveWritingStyle: (partnerId, text) => {
+        setWritingStyle((prev) => {
+          const next = { ...prev, [partnerId]: text };
+          persist("writing-style", next, false);
+          return next;
+        });
+      },
       saveEvent: (record) => {
         const e = { firmId: record.firmId || activeFirmId, ...record };
         const exists = events.some((x) => x.id === e.id);
@@ -1579,7 +1592,7 @@ function useStorage(activeFirmId) {
         ]);
       },
     }),
-    [partners, prospects, referrals, activity, tenders, events, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
+    [partners, prospects, referrals, activity, tenders, events, writingStyle, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
   );
 
   return { ready, error, ...api };
@@ -2434,6 +2447,52 @@ function ContactLinkRow({ phone, email }) {
 
 // Collapsed by default unless it already has content — used for optional, lower-priority fields
 // like direct contact details, so they're available without cluttering the main form.
+// Whether anything about this contact may be sent to an AI. Clients stay out unless someone opts them in.
+const aiBlocked = (rec, kind) => (rec?.aiOptOut === undefined ? kind === "client" : Boolean(rec.aiOptOut));
+const REL_FIELDS = [
+  { key: "relHowMet", label: "How we met", placeholder: "Torts seminar at Berkeley, grouped in the negotiation sim" },
+  { key: "relCares", label: "What they care about", placeholder: "Cross-border deals, data protection, her daughter's school" },
+  { key: "relPersonal", label: "Personal details", placeholder: "Family, hobbies, birthday, preferred channel" },
+  { key: "relHistory", label: "Shared history", placeholder: "Introduced by Mary; worked together on the KICC panel" },
+  { key: "relPromises", label: "Promises I've made", placeholder: "Send my case note on indemnification clauses" },
+];
+function RelationshipSection({ f, setF, kind }) {
+  const filled = REL_FIELDS.filter((x) => (f[x.key] || "").trim()).length;
+  const blocked = aiBlocked(f, kind);
+  return (
+    <CollapsibleSection title={`Relationship${filled ? ` · ${filled} of ${REL_FIELDS.length} filled` : ""}`}>
+      <p className="muted-line">What you know about them, in your words. It grows as you update it, and later helps draft messages that sound like you.</p>
+      {REL_FIELDS.map((x) => (
+        <Field key={x.key} label={x.label}>
+          <textarea rows={2} value={f[x.key] || ""} onChange={(e) => setF({ ...f, [x.key]: e.target.value })} placeholder={x.placeholder} />
+        </Field>
+      ))}
+      <label className="check-row">
+        <input type="checkbox" checked={blocked} onChange={(e) => setF({ ...f, aiOptOut: e.target.checked })} />
+        <span>Keep out of AI{kind === "client" ? " (on by default for clients)" : ""} — nothing about this person is ever sent to an AI tool.</span>
+      </label>
+    </CollapsibleSection>
+  );
+}
+
+function WritingStylePage({ store, me }) {
+  const saved = (store.writingStyle || {})[me] || "";
+  const [text, setText] = useState(saved);
+  const [done, setDone] = useState(false);
+  return (
+    <>
+      <p className="insight-note">
+        Paste two or three messages you have actually written — an email, a WhatsApp, a follow-up — so drafts can sound like you. Only you can see this. Leave out client names and confidential details.
+      </p>
+      <Field label="My writing style">
+        <textarea rows={10} value={text} onChange={(e) => { setText(e.target.value); setDone(false); }} placeholder={"Hi Wanjiru, great meeting you at the forum. ...\n\n---\n\nDear Mr Otieno, thank you for your time yesterday. ..."} />
+      </Field>
+      <button type="button" className="btn btn-primary" onClick={() => { store.saveWritingStyle(me, text.trim()); setDone(true); }}>Save</button>
+      {done && <p className="muted-line">Saved.</p>}
+    </>
+  );
+}
+
 function CollapsibleSection({ title, defaultOpen, children }) {
   const [open, setOpen] = useState(!!defaultOpen);
   return (
@@ -3196,6 +3255,7 @@ function ProspectModal({ prospect, partners, referrals, clients, prospects, tend
           )}
           <HistoryLog history={f.statusHistory} partners={partners} stageLabel={stageLabel} />
           {prospect && <ActivityTimeline prospect={prospect} activity={activity} partners={partners} />}
+          <RelationshipSection f={f} setF={setF} kind="prospect" />
           <NoteLog notes={f.notesHistory} partners={partners} />
           <VoiceField
             label="Add a note"
@@ -3702,6 +3762,7 @@ function ReferralModal({ eventSeed, item, prefillName, partners, practices, refe
             suggestions={nextActionSuggestions}
             placeholder="Coffee to discuss pipeline"
           />
+          <RelationshipSection f={f} setF={setF} kind="referral" />
           <NoteLog notes={f.notesHistory} partners={partners || []} />
           <VoiceField
             label="Add a note"
@@ -4033,6 +4094,7 @@ function ClientModal({ item, partners, sectors, occupations, prospects, position
               placeholder="Check in on succession planning"
             />
           </div>
+          <RelationshipSection f={f} setF={setF} kind="client" />
           <NoteLog notes={f.notesHistory} partners={partners} />
           <VoiceField
             label="Add a note"
@@ -4908,6 +4970,7 @@ function ResourcePersonModal({ item, me, partners = [], referrals, nextActionSug
               </select>
             </Field>
           )}
+          <RelationshipSection f={f} setF={setF} kind="resource" />
           <NoteLog notes={f.notesHistory} partners={[]} />
           <VoiceField
             label="Add a note"
@@ -5146,6 +5209,7 @@ const SETTINGS_PAGES = [
   { key: "sectors", label: "Sectors", desc: "The industry list prospects and clients get categorized under", Component: SectorsPage },
   { key: "referralTypes", label: "Referral Types", desc: "The professions a referral partner can be tagged with", Component: ReferralTypesPage },
   { key: "nextActions", label: "Next Action Templates", desc: "Starter phrases suggested for Next Action, by record type", Component: NextActionTemplatesPage },
+  { key: "writingStyle", label: "My writing style", desc: "Sample messages so drafts can sound like you — private to you", Component: WritingStylePage },
   { key: "resourcePeople", label: "Resource People", desc: "Specialist advisors and execution support to call on — not a pipeline", Component: ResourcePeoplePage },
 ];
 
@@ -8664,6 +8728,7 @@ export function Style() {
 
       .voice-fill-trigger{ width:100%; background:var(--cream); border:1px dashed var(--gold); color:var(--navy); font-weight:700; font-size:13.5px; padding:11px; border-radius:8px; }
       .collapsible{ border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+      .sheet-body > .collapsible{ flex:none; }
       .collapsible-head{ width:100%; display:flex; justify-content:space-between; align-items:center; background:var(--navy); border:none; padding:12px 14px; font-size:13.5px; font-weight:700; color:#fff; }
       .collapsible-caret{ color:var(--gold-2); font-size:14px; font-weight:700; }
       .collapsible-body{ padding:12px; display:flex; flex-direction:column; gap:12px; background:#fff; }
@@ -8701,6 +8766,8 @@ export function Style() {
       .settings-menu-label{ font-size:14px; font-weight:700; color:var(--navy); }
       .settings-menu-desc{ font-size:11.5px; color:var(--muted); }
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
+      .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
+      .check-row input{ margin-top:3px; flex:none; width:auto; }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
       .plain-fieldset:disabled{ opacity:.85; }
       .card-body{ all:unset; display:flex; flex-direction:column; gap:8px; cursor:pointer; text-align:left; box-sizing:border-box; width:100%; }
