@@ -1,5 +1,6 @@
 import { supabase } from "./supabaseClient";
 import { cleanEventFields, parseEventLocal } from "./eventParse";
+import { cleanTenderFields, parseTenderLocal } from "./tenderParse";
 
 /**
  * Pasted event text → form fields. Tries the AI service first; if it isn't switched on yet
@@ -95,4 +96,25 @@ export function whatsappDigits(phone) {
   let d = String(phone || "").replace(/[^\d]/g, "");
   if (/^0[17]\d{8}$/.test(d)) d = `254${d.slice(1)}`;
   return d.length >= 9 && d.length <= 15 ? d : "";
+}
+
+/**
+ * Tender document → form fields. Give { text } (pasted or read from a PDF) or { url }.
+ * AI reads it when switched on; otherwise the built-in reader does its best on the text.
+ * Returns { fields, source: "ai" | "pattern" } or { error }.
+ */
+export async function parseTenderInput({ text, url }) {
+  try {
+    const { data, error } = await supabase.functions.invoke("ai-assist", { body: { action: "parse-tender", text: text || undefined, url: url || undefined } });
+    if (!error && data?.tender) {
+      const fields = cleanTenderFields(data.tender);
+      if (Object.keys(fields).length) return { fields, source: "ai" };
+    }
+    if (!error && data?.error && data.error !== "no-key") return { error: data.error };
+    if (!error && data?.text) text = data.text; // a link the server fetched; read it here
+  } catch {
+    if (url && !text) return { error: "unreachable" };
+  }
+  if (!text) return { error: "empty" };
+  return { fields: cleanTenderFields(parseTenderLocal(text)), source: "pattern" };
 }

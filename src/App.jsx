@@ -6,7 +6,8 @@ import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
-import { parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
+import { extractPdfText } from "./lib/tenderParse";
+import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
 import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
 /* ------------------------------------------------------------------ *
@@ -3703,6 +3704,79 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   );
 }
 
+function PasteTenderBox({ f, setF, setShowContact }) {
+  const [text, setText] = useState("");
+  const [url, setUrl] = useState("");
+  const [fileInfo, setFileInfo] = useState("");
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  const apply = (res) => {
+    if (res.error) {
+      setMsg(
+        res.error === "pdf-needs-ai" ? "That link is a PDF, which needs the AI key to read. Download it and upload it here instead."
+        : res.error === "bad-url" ? "That web address can't be read. Check it and try again."
+        : res.error === "empty" ? "Nothing to read yet. Upload a PDF, paste a link or paste the text."
+        : "Couldn't read that. Try uploading the PDF or pasting the text instead."
+      );
+      return;
+    }
+    const entries = Object.entries(res.fields);
+    if (!entries.length) { setMsg("I couldn't find tender details in that. Try the PDF's text, or fill the form by hand."); return; }
+    const next = { ...f };
+    let n = 0;
+    entries.forEach(([k, v]) => {
+      // The type always follows the document; every other box is only filled if still empty.
+      if (k === "kind" || !String(f[k] ?? "").trim()) { next[k] = v; n += 1; }
+    });
+    setF(next);
+    if (next.contactPhone || next.contactEmail) setShowContact(true);
+    setMsg(`Filled ${n} field${n === 1 ? "" : "s"}${res.source === "ai" ? " using AI" : " using the basic reader (AI isn't switched on yet)"}. Check the details, the closing date especially, before saving.`);
+  };
+  const onFile = async (file) => {
+    if (!file) return;
+    setMsg(""); setFileInfo("");
+    if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) { setMsg("Please choose a PDF file."); return; }
+    if (file.size > 25 * 1024 * 1024) { setMsg("That PDF is over 25 MB. Paste the key pages as text instead."); return; }
+    setBusy("file");
+    try {
+      const { text: t, pages } = await extractPdfText(file);
+      if (t.replace(/\s/g, "").length < 80) {
+        setMsg("This PDF has no readable text. It is probably a scan. Paste the key text instead, or use a text version of the PDF.");
+      } else {
+        setFileInfo(`Read ${pages} page${pages === 1 ? "" : "s"} from ${file.name.slice(0, 60)}. It stays on your phone; only the text is read.`);
+        apply(await parseTenderInput({ text: t }));
+      }
+    } catch { setMsg("Couldn't open that PDF. It may be damaged or password protected."); }
+    setBusy("");
+  };
+  const fromLink = async () => {
+    setBusy("link"); setMsg("");
+    apply(await parseTenderInput({ url: url.trim() }));
+    setBusy("");
+  };
+  const fromText = async () => {
+    setBusy("text"); setMsg("");
+    apply(await parseTenderInput({ text }));
+    setBusy("");
+  };
+  const validUrl = /^https?:\/\/\S+\.\S+/i.test(url.trim());
+  return (
+    <CollapsibleSection title="📄 Add the tender document to fill this form">
+      <p className="muted-line">Upload the tender PDF, paste a link, or paste the text. Nothing is saved until you tap Save.</p>
+      <label className="btn btn-ghost file-pick">
+        {busy === "file" ? "Reading the PDF…" : "Upload tender PDF"}
+        <input type="file" hidden disabled={!!busy} accept="application/pdf,.pdf" onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
+      </label>
+      {fileInfo && <p className="pick-hint">{fileInfo}</p>}
+      <Field label="Or a link to the tender"><input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" /></Field>
+      <button type="button" className="btn btn-ghost" disabled={!!busy || !validUrl} onClick={fromLink}>{busy === "link" ? "Reading the link…" : "Read the link"}</button>
+      <Field label="Or paste the text"><textarea rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste the tender notice here" /></Field>
+      <button type="button" className="btn btn-ghost" disabled={!!busy || !text.trim()} onClick={fromText}>{busy === "text" ? "Reading…" : "Fill the form from this text"}</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </CollapsibleSection>
+  );
+}
+
 function PasteEventBox({ f, setF }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -4696,6 +4770,7 @@ function TenderModal({ tender, partners, clients, prospects, nextActionSuggestio
         <div className="sheet-body">
           <DraftBanner draft={draft} />
           <CalendarReminderNote reminder={reminder} existing={Boolean(tender)} />
+          {!tender && <PasteTenderBox f={f} setF={setF} setShowContact={setShowContact} />}
           {voiceSupported && (
             voiceFillOpen ? (
               <VoiceFillPanel fields={TENDER_VOICE_FIELDS} f={f} setF={setF} onExit={() => setVoiceFillOpen(false)} />
