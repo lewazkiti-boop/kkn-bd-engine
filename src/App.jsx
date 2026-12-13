@@ -5,6 +5,7 @@ import { supabase } from "./lib/supabaseClient";
 import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
+import { parseEventText } from "./lib/ai";
 
 /* ------------------------------------------------------------------ *
  *  Bideey — shared BD pipeline for law-firm teams
@@ -3374,6 +3375,39 @@ function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, 
   );
 }
 
+function PasteEventBox({ f, setF }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const run = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true); setMsg("");
+    const { fields, source } = await parseEventText(text);
+    const entries = Object.entries(fields);
+    if (!entries.length) {
+      setMsg("I couldn't find any event details in that text. Paste the event's name, dates and venue, or fill the form by hand.");
+    } else {
+      // Type and role start with defaults, so the text wins there; everything else only fills what is still empty.
+      const next = { ...f };
+      let n = 0;
+      entries.forEach(([k, v]) => {
+        if (k === "type" || k === "role" || !String(f[k] ?? "").trim()) { next[k] = v; n += 1; }
+      });
+      setF(next);
+      setMsg(`Filled ${n} field${n === 1 ? "" : "s"} from the text${source === "ai" ? " using AI" : " using the basic reader (AI isn't switched on yet)"}. Check everything below before saving.`);
+    }
+    setBusy(false);
+  };
+  return (
+    <CollapsibleSection title="📋 Paste event text to fill this form">
+      <p className="muted-line">Paste an event write-up from your agent or an invitation. Nothing is saved until you tap Save.</p>
+      <textarea rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste the event details here" />
+      <button type="button" className="btn btn-ghost" disabled={busy || !text.trim()} onClick={run}>{busy ? "Reading…" : "Fill the form"}</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </CollapsibleSection>
+  );
+}
+
 function EventModal({ event, partners, prospects, clients, referrals, me, permissions = ROLE_PERMISSIONS.partner, reminder, onSave, onDelete, onClose, onAddProspect, onAddReferral, onOpenReferral, getDayLoad }) {
   const myDefaultOwner = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
   const blank = () => ({
@@ -3427,6 +3461,7 @@ function EventModal({ event, partners, prospects, clients, referrals, me, permis
               Shared with you by {partners.find((p) => p.id === event.ownerId)?.name || "a partner"}. Only they can edit it.
             </div>
           )}
+          {!event && !readOnly && <PasteEventBox f={f} setF={setF} />}
           <fieldset className="plain-fieldset" disabled={readOnly}>
             <Field label="Event">
               <input value={f.title} onChange={set("title")} placeholder="East Africa Law Society conference" />
