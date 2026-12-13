@@ -32,6 +32,10 @@ export function collectReminders(data: Record<string, any>): Reminder[] {
     const name = r.institution?.trim() ? `${r.name} — ${r.institution.trim()}` : r.name;
     add("referral", r, name, r.nextAction, r.nextActionDate, r.nextActionTime);
   });
+  // Standalone tasks: only for the task's owner (see belongsTo).
+  list("kkn-tasks").forEach((t) => {
+    if (!t.done) add("task", { id: t.id, responsiblePartner: t.responsiblePartner }, t.title, t.note, t.date, t.time);
+  });
   list("kkn-resource-people").forEach((r) => {
     add("resource", r, r.name, r.nextAction, r.nextActionDate, r.nextActionTime);
   });
@@ -53,6 +57,7 @@ export function collectReminders(data: Record<string, any>): Reminder[] {
 export function belongsTo(item: Reminder, scope: string, partnerId: string, partners: Rec[]): boolean {
   const nameOf = (id: string) => (partners.find((p) => p.id === id)?.name || "").trim().toLowerCase();
   const same = (id: string) => id === partnerId || (nameOf(partnerId) !== "" && nameOf(id) === nameOf(partnerId));
+  if (item.kind === "task") return same(item.ownerId); // never shown to other partners, even in "all" scope
   if (item.sharedWith !== undefined) {
     // An event: alerts go to its owner and attendees. "All partners' reminders" widens that only to
     // events the owner chose to share — a private event never reaches anyone else.

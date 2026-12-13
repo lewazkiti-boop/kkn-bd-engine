@@ -1050,6 +1050,7 @@ function useStorage(activeFirmId) {
   const [vault, setVault] = useState({});
   const [clients, setClients] = useState([]);
   const [events, setEvents] = useState([]);
+  const [tasks, setTasks] = useState([]);
   const [writingStyle, setWritingStyle] = useState({});
   const [error, setError] = useState(null);
   // Personal (per-device) "have I opened this since it last changed" maps — power the update badges.
@@ -1094,7 +1095,7 @@ function useStorage(activeFirmId) {
         const defaultCosts = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.defaultCost]));
         const defaultTargets = Object.fromEntries(ACTIVITY_TYPES.map((t) => [t.key, t.target]));
         const defaultPartners = activeFirmId === "demo" ? DEMO_PARTNERS : activeFirmId === DEFAULT_FIRM_ID ? DEFAULT_PARTNERS : [];
-        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev, wsty] = await Promise.all([
+        const [pt, pr, rf, ac, td, vl, cl, sp, sc, sr, st, sat, wl, ct, pc, sx, rt, at, nat, rp, dh, ev, wsty, tk] = await Promise.all([
           safe("kkn-partners", defaultPartners),
           safe("kkn-prospects", []),
           safe("kkn-referrals", []),
@@ -1118,6 +1119,7 @@ function useStorage(activeFirmId) {
           safe("kkn-demo-helper-state", {}),
           safe("kkn-events", []),
           safe("writing-style", {}, false),
+          safe("kkn-tasks", []),
         ]);
         setPartners(pt);
         setProspects(pr);
@@ -1125,6 +1127,7 @@ function useStorage(activeFirmId) {
         setActivity(ac);
         setTenders(td);
         setEvents(Array.isArray(ev) ? ev : []);
+        setTasks(Array.isArray(tk) ? tk : []);
         setWritingStyle(wsty && typeof wsty === "object" && !Array.isArray(wsty) ? wsty : {});
         setVault(vl);
         // Backfills any won prospect that's missing a matching client — covers historical data
@@ -1404,6 +1407,18 @@ function useStorage(activeFirmId) {
         setNextActionTemplates(next);
         persist("kkn-next-action-templates", next);
       },
+      tasks,
+      saveTask: (t) => {
+        const rec = { firmId: t.firmId || activeFirmId, ...t };
+        const next = tasks.some((x) => x.id === rec.id) ? tasks.map((x) => (x.id === rec.id ? rec : x)) : [...tasks, rec];
+        setTasks(next);
+        persist("kkn-tasks", next);
+      },
+      deleteTask: (id) => {
+        const next = tasks.filter((x) => x.id !== id);
+        setTasks(next);
+        persist("kkn-tasks", next);
+      },
       resourcePeople,
       demoHelperState: sharedDemoHelperState,
       saveResourcePerson: (rp) => {
@@ -1596,7 +1611,7 @@ function useStorage(activeFirmId) {
         ]);
       },
     }),
-    [partners, prospects, referrals, activity, tenders, events, writingStyle, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, sharedDemoHelperState, activeFirmId, persist]
+    [partners, prospects, referrals, activity, tenders, events, writingStyle, vault, clients, seenProspects, seenClients, seenReferrals, seenTenders, seenActivityTypes, watchlist, activityCosts, activityTargets, practices, sectors, referralTypes, nextActionTemplates, resourcePeople, tasks, sharedDemoHelperState, activeFirmId, persist]
   );
 
   return { ready, error, ...api };
@@ -2011,6 +2026,9 @@ const eventLeads = (e, prospects) => {
   return { leads: mine.length, won: won.length, wonValue: won.reduce((a, p) => a + effectiveDealValue(p), 0) };
 };
 
+// A task is for its owner and whoever created it; other partners never see it in their reminders.
+const taskVisibleTo = (t, me) => !t.responsiblePartner || t.responsiblePartner === me || t.createdBy === me;
+
 function collectReminders(store, me) {
   const items = [];
   (store.events || []).forEach((e) => {
@@ -2047,6 +2065,11 @@ function collectReminders(store, me) {
   store.referrals.forEach((r) => {
     if (r.nextActionDate) {
       items.push({ kind: "referral", id: r.id, title: referralDisplayName(r), action: r.nextAction, date: r.nextActionDate, time: r.nextActionTime || "", ownerId: r.responsiblePartner || null, ref: r });
+    }
+  });
+  (store.tasks || []).forEach((t) => {
+    if (t.date && !t.done && taskVisibleTo(t, me)) {
+      items.push({ kind: "task", id: t.id, title: t.title, action: t.note || "", date: t.date, time: t.time || "", ownerId: t.responsiblePartner || null, ref: t });
     }
   });
   (store.resourcePeople || []).forEach((r) => {
@@ -3547,6 +3570,47 @@ function EventCard({ e, partners, prospects, referrals, me, seeAmounts, onOpen, 
         if (!e.contactName?.trim()) return <button type="button" className="contact-link" onClick={() => onOpen(e)}>Add contact name to save as referral</button>;
         return <button type="button" className="contact-link" onClick={() => onAddReferral(e, { name: e.contactName.trim(), phone: e.contactPhone || "", email: e.contactEmail || "" })}>+ Add contact to referral partners</button>;
       })()}
+    </div>
+  );
+}
+
+function TaskModal({ item, reminder, me, partners, getDayLoad, onSave, onDelete, onClose }) {
+  const mine = partners.some((p) => p.id === me) ? me : partners[0]?.id || "";
+  const [f, setF] = useState(() => item || { id: uid(), title: "", note: "", date: reminder?.date || todayISO(), time: "", responsiblePartner: mine, createdBy: mine, done: false });
+  const [err, setErr] = useState("");
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setErr(""); };
+  const load = f.date && getDayLoad ? getDayLoad(f.date, f.id) : 0;
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head"><h3>{item ? "Edit task" : "New task"}</h3><button className="icon-btn" onClick={onClose} aria-label="Close">✕</button></div>
+        <div className="sheet-body">
+          <p className="insight-note">A task that isn't tied to a client, prospect or anyone else. It shows in Reminders and on the calendar, and sends you a phone alert.</p>
+          <Field label="Task"><input value={f.title} maxLength={200} onChange={set("title")} placeholder="e.g. Renew practising certificate" /></Field>
+          <div className="row2">
+            <Field label="Date"><input type="date" value={f.date} onChange={set("date")} /></Field>
+            <Field label="Time (optional)"><input type="time" value={f.time || ""} onChange={set("time")} /></Field>
+          </div>
+          {load > 0 && <p className="pick-hint">You already have {load} other reminder{load === 1 ? "" : "s"} that day.</p>}
+          <Field label="Note (optional)"><textarea rows={3} maxLength={1000} value={f.note || ""} onChange={set("note")} /></Field>
+          <Field label="Whose task is it?">
+            <select value={f.responsiblePartner} onChange={set("responsiblePartner")}>
+              {partners.map((p) => <option key={p.id} value={p.id}>{p.id === me ? `${p.name} (me)` : p.name}</option>)}
+            </select>
+          </Field>
+        </div>
+        <div className="sheet-actions">
+          {err && <p className="save-error">⚠️ {err}</p>}
+          {item && <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => { onDelete(f.id); onClose(); }}>Delete</ConfirmButton>}
+          {item && <button type="button" className="btn btn-ghost" onClick={() => { onSave({ ...f, done: true, doneDate: todayISO() }); onClose(); }}>Mark done</button>}
+          <button type="button" className="btn btn-primary" onClick={() => {
+            if (!f.title.trim()) return setErr("Give the task a name.");
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || "")) return setErr("Pick a date.");
+            onSave({ ...f, title: f.title.trim(), note: (f.note || "").trim(), time: f.time || "" });
+            onClose();
+          }}>{item ? "Update task" : "Save task"}</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -5882,6 +5946,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [openProspect, setOpenProspect] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openReferral, setOpenReferral] = useState(undefined);
   const [openTender, setOpenTender] = useState(undefined);
+  const [openTask, setOpenTask] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [openResource, setOpenResource] = useState(undefined); // reminders/calendar only; undefined=closed, null=new, obj=edit
   const [openEvent, setOpenEvent] = useState(undefined); // undefined=closed, null=new, obj=edit
   const [eventSeed, setEventSeed] = useState(null); // event a new prospect/referral is being created from
@@ -6204,17 +6269,17 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
     const { kind, id } = alertTarget;
     setAlertTarget(null);
     const k = kind === "retainer" ? "client" : kind.startsWith("event") ? "event" : kind;
-    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events", resource: "reminders" };
-    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events, resource: store.resourcePeople };
+    const tabs = { prospect: "pipeline", client: "clients", referral: "referrals", tender: "tenders", event: "events", resource: "reminders", task: "reminders" };
+    const lists = { prospect: store.prospects, client: store.clients, referral: store.referrals, tender: store.tenders, event: store.events, resource: store.resourcePeople, task: store.tasks };
     const rec = tabs[k] ? (lists[k] || []).find((x) => x.id === id) : null;
     // Close whatever is open, then show the record (or just the Reminders list if it's gone).
-    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined); setOpenResource(undefined);
+    setOpenProspect(undefined); setOpenClient(undefined); setOpenReferral(undefined); setOpenTender(undefined); setOpenEvent(undefined); setOpenResource(undefined); setOpenTask(undefined);
     setCalendarReminder(null);
     setNotifOpen(false);
     if (!rec) { setTab("reminders"); return; }
     setTab(tabs[k]);
-    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent, resource: setOpenResource })[k](rec);
-  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events, store.resourcePeople]);
+    ({ prospect: setOpenProspect, client: setOpenClient, referral: setOpenReferral, tender: setOpenTender, event: setOpenEvent, resource: setOpenResource, task: setOpenTask })[k](rec);
+  }, [alertTarget, store.ready, me, store.prospects, store.clients, store.referrals, store.tenders, store.events, store.resourcePeople, store.tasks]);
   useEffect(() => {
     if (screenRestoredRef.current || !store.ready || !me) return;
     screenRestoredRef.current = true;
@@ -6429,6 +6494,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           setOpenTender={setOpenTender}
           setOpenReferral={setOpenReferral}
           setOpenResource={setOpenResource}
+          setOpenTask={setOpenTask}
           setProspectPrefill={setProspectPrefill}
           setClientPrefill={setClientPrefill}
           setReferralPrefill={setReferralPrefill}
@@ -7046,6 +7112,19 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
         />
       )}
 
+      {openTask !== undefined && (
+        <TaskModal
+          reminder={reminderFor("task")}
+          item={openTask}
+          me={me}
+          partners={store.partners}
+          getDayLoad={getDayLoad}
+          onSave={store.saveTask}
+          onDelete={store.deleteTask}
+          onClose={() => { setCalendarReminder(null); setOpenTask(undefined); }}
+        />
+      )}
+
       {openResource !== undefined && (
         <ResourcePersonModal
           reminder={reminderFor("resource")}
@@ -7185,9 +7264,10 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   );
 }
 
-const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", resource: "Resource person", retainer: "Retainer", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
+const KIND_LABEL = { prospect: "Prospect", client: "Client", tender: "Tender", referral: "Referral", resource: "Resource person", retainer: "Retainer", task: "Task", event: "Event", eventregister: "Event registration", eventfollow: "Event follow-up" };
 
 const REMINDER_TYPES = [
+  { kind: "task", label: "Task (not linked to anyone)", direct: true },
   { kind: "client", label: "Client", records: (store) => store.clients, name: (c) => c.name },
   { kind: "referral", label: "Referral partner", records: (store) => store.referrals, name: referralDisplayName },
   { kind: "resource", label: "Resource person", records: (store) => store.resourcePeople, name: (r) => r.name },
@@ -7239,7 +7319,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
             <>
               <p className="pick-question">What is this reminder for?</p>
               {REMINDER_TYPES.map((t) => (
-                <button key={t.kind} type="button" className="pick-row" onClick={() => setType(t)}>
+                <button key={t.kind} type="button" className="pick-row" onClick={() => (t.direct ? onPick(t.kind, null) : setType(t))}>
                   <span className="pick-name">{t.label}</span>
                   <span aria-hidden="true">›</span>
                 </button>
@@ -7296,7 +7376,7 @@ function AddReminderModal({ date, store, onPick, onClose }) {
   );
 }
 
-function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setOpenResource, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
+function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenEvent, setOpenProspect, setOpenClient, setOpenTender, setOpenReferral, setOpenResource, setOpenTask, setProspectPrefill, setClientPrefill, setReferralPrefill, setTenderPrefill, setCalendarReminder }) {
   const [filterPartner, setFilterPartner] = useState("all");
   const [dayFilter, setDayFilter] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -7320,6 +7400,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (kind === "tender") setOpenTender(record);
     else if (kind === "referral") setOpenReferral(record);
     else if (kind === "resource") setOpenResource(record);
+    else if (kind === "task") setOpenTask(record);
     else if (kind === "event") setOpenEvent(record);
   };
   const withDiff = collectReminders(store, me)
@@ -7339,6 +7420,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     else if (item.kind === "tender") setOpenTender(item.ref);
     else if (item.kind === "referral") setOpenReferral(item.ref);
     else if (item.kind === "resource") setOpenResource(item.ref);
+    else if (item.kind === "task") setOpenTask(item.ref);
     else if (item.kind.startsWith("event")) setOpenEvent(item.ref);
   };
 
@@ -7362,6 +7444,8 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
     } else if (item.kind === "resource") {
       const notesHistory = [...(item.ref.notesHistory || []), { text: `Done: ${item.action}`, date: todayISO(), partnerId: me }];
       store.saveResourcePerson({ ...item.ref, nextAction: "", nextActionDate: "", nextActionTime: "", notesHistory });
+    } else if (item.kind === "task") {
+      store.saveTask({ ...item.ref, done: true, doneDate: todayISO() });
     } else if (item.kind === "event") {
       store.saveEvent({ ...item.ref, status: "Attended" });
     } else if (item.kind === "eventregister") {
@@ -7389,6 +7473,7 @@ function Reminders({ store, me, permissions = ROLE_PERMISSIONS.partner, setOpenE
       store.saveEvent({ ...e, startDate: newDate, startTime: newTime || "", endDate });
       return;
     }
+    if (item.kind === "task") { store.saveTask({ ...item.ref, date: newDate, time: newTime || "" }); return; }
     if (item.kind === "eventregister") { store.saveEvent({ ...item.ref, registerBy: newDate }); return; }
     if (item.kind === "eventfollow") { store.saveEvent({ ...item.ref, followUpDate: newDate, followUpDone: false }); return; }
     const updated = { ...item.ref, nextActionDate: newDate, nextActionTime: newTime || "" };
