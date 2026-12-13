@@ -339,6 +339,7 @@ function ensureClientsForWonProspects(prospects, clients, firmId = DEFAULT_FIRM_
         notesHistory: [],
         // What you learned about them while pursuing the work carries over; AI use stays off for clients.
         relHowMet: p.relHowMet || "", relCares: p.relCares || "", relPersonal: p.relPersonal || "", relHistory: p.relHistory || "", relPromises: p.relPromises || "",
+        relSensitivities: p.relSensitivities || "", relBusiness: p.relBusiness || "", relPeople: p.relPeople || "", relComms: p.relComms || "", relReviewed: p.relReviewed || {},
       });
     });
   return result;
@@ -2449,24 +2450,50 @@ function ContactLinkRow({ phone, email }) {
 // like direct contact details, so they're available without cluttering the main form.
 // Whether anything about this contact may be sent to an AI. Clients stay out unless someone opts them in.
 const aiBlocked = (rec, kind) => (rec?.aiOptOut === undefined ? kind === "client" : Boolean(rec.aiOptOut));
-const REL_FIELDS = [
+const REL_CORE = [
   { key: "relHowMet", label: "How we met", placeholder: "Torts seminar at Berkeley, grouped in the negotiation sim" },
   { key: "relCares", label: "What they care about", placeholder: "Cross-border deals, data protection, her daughter's school" },
   { key: "relPersonal", label: "Personal details", placeholder: "Family, hobbies, birthday, preferred channel" },
   { key: "relHistory", label: "Shared history", placeholder: "Introduced by Mary; worked together on the KICC panel" },
   { key: "relPromises", label: "Promises I've made", placeholder: "Send my case note on indemnification clauses" },
 ];
+// The fuller picture of an organisation — opened only by someone who wants an in-depth profile.
+const REL_MORE = [
+  { key: "relSensitivities", label: "Sensitivities — handle with care", placeholder: "Past dispute with a supplier; avoid mentioning the CEO's exit; regulator inquiry pending" },
+  { key: "relBusiness", label: "Business context and priorities", placeholder: "Regional logistics firm, expanding into Uganda this year; main competitor is X" },
+  { key: "relPeople", label: "Key people and how to approach them", placeholder: "CEO Jane decides; finance lead Peter prefers email; GC Amina likes a short call first" },
+  { key: "relComms", label: "Communication preferences", placeholder: "Formal in writing, relaxed on calls; WhatsApp for quick things; avoid Mondays" },
+];
+const REL_STALE_DAYS = 180;
+const relFieldsFor = (kind) => (kind === "client" || kind === "prospect" ? [...REL_CORE, ...REL_MORE] : REL_CORE);
 function RelationshipSection({ f, setF, kind }) {
-  const filled = REL_FIELDS.filter((x) => (f[x.key] || "").trim()).length;
+  const all = relFieldsFor(kind);
+  const more = kind === "client" || kind === "prospect";
+  const filled = all.filter((x) => (f[x.key] || "").trim()).length;
   const blocked = aiBlocked(f, kind);
+  // Each field remembers when it was last changed, so a profile that has gone stale shows it.
+  const edit = (key) => (e) => setF({ ...f, [key]: e.target.value, relReviewed: { ...(f.relReviewed || {}), [key]: todayISO() } });
+  const stamp = (key) => {
+    const d = f.relReviewed?.[key];
+    if (!(f[key] || "").trim() || !d) return null;
+    const stale = daysBetween(d, todayISO()) >= REL_STALE_DAYS;
+    return <p className="rel-stamp" style={stale ? { color: "#b7791f" } : undefined}>{stale ? `Not updated since ${d} — still true?` : `Updated ${d}`}</p>;
+  };
+  const renderField = (x) => (
+    <Field key={x.key} label={x.label}>
+      <textarea rows={2} value={f[x.key] || ""} onChange={edit(x.key)} placeholder={x.placeholder} />
+      {stamp(x.key)}
+    </Field>
+  );
   return (
-    <CollapsibleSection title={`Relationship${filled ? ` · ${filled} of ${REL_FIELDS.length} filled` : ""}`}>
+    <CollapsibleSection title={`Relationship${filled ? ` · ${filled} of ${all.length} filled` : ""}`}>
       <p className="muted-line">What you know about them, in your words. It grows as you update it, and later helps draft messages that sound like you.</p>
-      {REL_FIELDS.map((x) => (
-        <Field key={x.key} label={x.label}>
-          <textarea rows={2} value={f[x.key] || ""} onChange={(e) => setF({ ...f, [x.key]: e.target.value })} placeholder={x.placeholder} />
-        </Field>
-      ))}
+      {REL_CORE.map(renderField)}
+      {more && (
+        <CollapsibleSection title={`In-depth profile (optional) · ${REL_MORE.filter((x) => (f[x.key] || "").trim()).length} of ${REL_MORE.length}`} defaultOpen={REL_MORE.some((x) => (f[x.key] || "").trim())}>
+          {REL_MORE.map(renderField)}
+        </CollapsibleSection>
+      )}
       <label className="check-row">
         <input type="checkbox" checked={blocked} onChange={(e) => setF({ ...f, aiOptOut: e.target.checked })} />
         <span>Keep out of AI{kind === "client" ? " (on by default for clients)" : ""} — nothing about this person is ever sent to an AI tool.</span>
@@ -8766,6 +8793,8 @@ export function Style() {
       .settings-menu-label{ font-size:14px; font-weight:700; color:var(--navy); }
       .settings-menu-desc{ font-size:11.5px; color:var(--muted); }
       .settings-menu-caret{ font-size:18px; color:var(--muted); }
+      .rel-stamp{ font-size:12px; opacity:.7; margin:4px 0 0; }
+      .collapsible .collapsible{ margin-top:6px; }
       .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
       .check-row input{ margin-top:3px; flex:none; width:auto; }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
