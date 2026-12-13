@@ -5,6 +5,7 @@ import { supabase } from "./lib/supabaseClient";
 import { deviceState } from "./lib/storagePolyfill";
 import NotificationSettings from "./NotificationSettings";
 import { disablePush } from "./lib/push";
+import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
 import { parseEventText, readEventWebsite, draftSpeakerPitch, PITCH_ROLES } from "./lib/ai";
 import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 
@@ -2443,7 +2444,7 @@ function ContactLinkRow({ phone, email }) {
       {phone && <a className="contact-link" href={`tel:${dialDigits}`}>📞 Call</a>}
       {phone && <a className="contact-link" href={`sms:${dialDigits}`}>💬 Message</a>}
       {phone && <a className="contact-link" href={`https://wa.me/${waDigits}`}>🟢 WhatsApp</a>}
-      {email && <a className="contact-link" href={`mailto:${email}`}>✉️ Email</a>}
+      {email && <a className="contact-link" href={mailHref({ to: email })}>✉️ Email</a>}
     </div>
   );
 }
@@ -2536,6 +2537,29 @@ function WritingStylePage({ store, me, activeFirm }) {
       <button type="button" className="btn btn-primary" onClick={async () => {
         try { await saveWritingStyle(text.trim(), activeFirm?.id); setMsg("Saved."); } catch { setMsg("Couldn't save. Try again."); }
       }}>Save</button>
+      {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function MailAppPage({ activeFirm }) {
+  const [choice, setChoice] = useState(getMailApp());
+  const [msg, setMsg] = useState("");
+  const pick = async (key) => {
+    setChoice(key); setMsg("");
+    try { await setMailApp(key, activeFirm?.id); setMsg("Saved. Every Email button in Bidi will now open this app."); } catch { setMsg("Saved on this phone only."); }
+  };
+  return (
+    <>
+      <p className="insight-note">Choose the app that opens when you tap Email on a contact, referral, client or pitch draft. WhatsApp and Message buttons are not affected.</p>
+      {MAIL_APPS.map((a) => (
+        <label key={a.key} className="check-row">
+          <input type="radio" name="mailapp" checked={choice === a.key} onChange={() => pick(a.key)} />
+          <span><strong>{a.label}</strong>{a.key === "outlook" ? " (default)" : ""}<br /><span className="muted-line">{a.note}</span></span>
+        </label>
+      ))}
+      <p className="pick-hint">Test it: <a className="contact-link" href={mailHref({ subject: "Test from Bidi" }, choice)}>✉️ Open a blank email</a></p>
+      <p className="pick-hint">If nothing happens, that app isn't installed on this phone. Pick another option here.</p>
       {msg && <p className="muted-line" role="status">{msg}</p>}
     </>
   );
@@ -3547,7 +3571,7 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
     const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim() });
     setSubject(d.subject); setBody(d.body); setSource(d.source); setOpened(false); setBusy(false);
   };
-  const mailto = `mailto:${encodeURIComponent(to.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const mailto = mailHref({ to, subject, body });
   const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
   const log = () => { onLog({ id: uid(), date: todayISO(), role, to: to.trim(), subject }); setMsg("Logged on this event. A follow-up reminder is set for 10 days from now."); setOpened(false); };
   return (
@@ -5531,6 +5555,7 @@ const SETTINGS_PAGES = [
   { key: "referralTypes", label: "Referral Types", desc: "The professions a referral partner can be tagged with", Component: ReferralTypesPage },
   { key: "nextActions", label: "Next Action Templates", desc: "Starter phrases suggested for Next Action, by record type", Component: NextActionTemplatesPage },
   { key: "writingStyle", label: "My writing style", desc: "Sample messages so drafts can sound like you — private to you", Component: WritingStylePage },
+  { key: "mailApp", label: "My email app", desc: "Which app opens when you tap Email — Outlook by default", Component: MailAppPage },
   { key: "speakerProfile", label: "My speaker profile", desc: "Your bio, topics, CV and photo for speaking pitches — private to you", Component: SpeakerProfilePage },
   { key: "speakers", label: "Speakers directory", desc: "Speaker profiles that partners chose to share with the firm", Component: SpeakersDirectoryPage },
   { key: "resourcePeople", label: "Resource People", desc: "Specialist advisors and execution support to call on — not a pipeline", Component: ResourcePeoplePage },
@@ -6103,6 +6128,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   };
 
   const sessionUserId = session?.user?.id || "";
+  useEffect(() => { if (sessionUserId) syncMailApp(); }, [sessionUserId]);
   const sessionUserEmail = session?.user?.email || "";
   const currentUserPartnerId = sessionUserId ? `user-${sessionUserId}` : "";
   const currentUserAppRole = membershipRoleToAppRole(membershipRole);
