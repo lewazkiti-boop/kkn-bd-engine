@@ -1,1 +1,5 @@
 * { margin: 0; padding: 0; }
+
+.sig-pad { margin-top: 10px; }
+.sig-canvas { display: block; width: 100%; aspect-ratio: 5 / 2; background: #fff; border: 1.5px dashed var(--line, #c9c2b0); border-radius: 12px; touch-action: none; }
+.sig-pad .file-slot-row { margin-top: 8px; }
