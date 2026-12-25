@@ -8,7 +8,7 @@ import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
 import { extractPdfText } from "./lib/tenderParse";
 import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
-import { EMPTY_PROFILE, ENGAGEMENT_ROLES, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
+import { EMPTY_PROFILE, ENGAGEMENT_ROLES, suggestEngagements, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 import { cleanDocuments, uploadTenderDoc, removeTenderDocs, tenderDocUrl } from "./lib/tenderDocs";
 
 /* ------------------------------------------------------------------ *
@@ -2803,6 +2803,12 @@ function TrackRecordSection({ f, setF, busy, setBusy, setMsg, persist }) {
         </div>
       ))}
       <button type="button" className="btn btn-ghost" disabled={!!busy || list.length >= 60} onClick={add}>+ Add an engagement</button>
+      <Field label="Use my track record in pitches">
+        <select value={f.useTrackRecord || "ask"} onChange={(e) => setF((x) => ({ ...x, useTrackRecord: e.target.value }))}>
+          <option value="ask">Ask me each time (switch it on per pitch)</option>
+          <option value="always">Always on (I still tick which ones)</option>
+        </select>
+      </Field>
       <p className="pick-hint">Tap Save profile below to keep changes to the details. Files are saved as you add them.</p>
     </>
   );
@@ -3746,7 +3752,22 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [msg, setMsg] = useState("");
-  useEffect(() => { loadMyProfile().then(({ data }) => setProfile(data)).catch(() => setProfile(EMPTY_PROFILE)); }, []);
+  const [useTrack, setUseTrack] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const [suggest, setSuggest] = useState({ ids: [], matched: false });
+  useEffect(() => {
+    loadMyProfile().then(({ data }) => {
+      setProfile(data);
+      const sg = suggestEngagements(data.engagements, event);
+      setSuggest(sg);
+      if (data.useTrackRecord === "always" && data.engagements.length) { setUseTrack(true); setPicked(sg.ids); }
+    }).catch(() => setProfile(EMPTY_PROFILE));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const myEngagements = (profile?.engagements || []).filter((e) => e.title);
+  const orderedEngs = [...myEngagements].sort((a, b) => (suggest.ids.includes(b.id) ? 1 : 0) - (suggest.ids.includes(a.id) ? 1 : 0) || String(b.date).localeCompare(String(a.date)));
+  const chosenEngs = useTrack ? myEngagements.filter((e) => picked.includes(e.id)) : [];
+  const flipTrack = (on) => { setUseTrack(on); if (on && !picked.length) setPicked(suggest.ids); setMsg(""); };
+  const togglePick = (id) => setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur.length >= 3 ? cur : [...cur, id]));
   const isWa = channel === "whatsapp";
   const draft = drafts[channel];
   const setDraft = (patch) => setDrafts((d) => ({ ...d, [channel]: { ...d[channel], ...patch } }));
@@ -3756,13 +3777,17 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
   const write = async () => {
     setBusy(true); setMsg("");
-    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel });
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel, engagements: chosenEngs });
     setDrafts((x) => ({ ...x, [channel]: d })); setOpened(false); setBusy(false);
   };
   const href = !draft ? undefined
     : isWa ? `https://wa.me/${waNumber}?text=${encodeURIComponent(draft.body)}`
     : mailHref({ to: toEmail, subject: draft.subject, body: draft.body });
   const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
+  const proofFiles = chosenEngs.flatMap((e) => e.evidence.map((ev) => ({ ...ev, event: e.title })));
+  const openPath = async (path) => {
+    try { const url = await speakerFileUrl(path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
   const openFile = async (key) => {
     try { const url = await speakerFileUrl(profile.files[key].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
   };
@@ -3791,6 +3816,29 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
               <Field label="Send to"><input type="email" value={toEmail} onChange={(e) => setToEmail(e.target.value)} placeholder="organiser@example.com" /></Field>
             )}
           </div>
+          {profile && (
+            myEngagements.length ? (
+              <div className="file-slot">
+                <label className="check-row">
+                  <input type="checkbox" checked={useTrack} onChange={(e) => flipTrack(e.target.checked)} />
+                  <span><strong>Use my track record</strong></span>
+                </label>
+                {useTrack && (
+                  <>
+                    <p className="pick-hint">{suggest.matched ? "Suggested because they match this event. Tick up to 3." : "No close match, so your most recent are suggested. Tick up to 3."}</p>
+                    {orderedEngs.map((e) => (
+                      <label key={e.id} className="check-row">
+                        <input type="checkbox" checked={picked.includes(e.id)} onChange={() => togglePick(e.id)} />
+                        <span>{e.title}{suggest.ids.includes(e.id) ? " ⭐" : ""} <span className="muted-line">{[e.role, e.date].filter(Boolean).join(" · ")}{e.evidence.length ? ` · ${e.evidence.length} file${e.evidence.length === 1 ? "" : "s"}` : ""}</span></span>
+                      </label>
+                    ))}
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="pick-hint">Add past talks in Settings → My speaker profile → My track record, and you can use them to make your pitch more persuasive.</p>
+            )
+          )}
           <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
           <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : draft ? "Write it again" : `Write the ${isWa ? "WhatsApp message" : "draft"}`}</button>
           {draft && (
@@ -3798,6 +3846,14 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
               <p className="muted-line">{draft.source === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely.</p>
               {!isWa && <Field label="Subject"><input value={draft.subject} maxLength={160} onChange={(e) => setDraft({ subject: e.target.value })} /></Field>}
               <Field label={isWa ? "WhatsApp message" : "Message"}><textarea rows={isWa ? 8 : 12} value={draft.body} maxLength={4000} onChange={(e) => setDraft({ body: e.target.value })} /></Field>
+              {proofFiles.length > 0 && (
+                <>
+                  <p className="pick-hint">Proof from the engagements you ticked. {isWa ? "Open one and share it from your phone:" : "Attach any of these yourself:"}</p>
+                  <div className="pick-actions">
+                    {proofFiles.map((x) => <button key={x.path} type="button" className="btn btn-ghost" onClick={() => openPath(x.path)}>{EVIDENCE_KINDS.find((k) => k.key === x.kind)?.label || "File"}: {x.event}</button>)}
+                  </div>
+                </>
+              )}
               {files.length > 0 && (
                 <>
                   <p className="pick-hint">{isWa ? "Send the message first, then follow up with your files from WhatsApp. Open one here and share it from your phone:" : "Attach these to the email yourself. Open one here to download it:"}</p>

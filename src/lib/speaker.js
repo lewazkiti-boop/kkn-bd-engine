@@ -24,7 +24,7 @@ export const FILE_SLOTS = [
 ];
 
 export const EMPTY_PROFILE = {
-  engagements: [],
+  engagements: [], useTrackRecord: "ask",
   headline: "", shortBio: "", longBio: "", topics: "", pastTalks: "", whyMe: "",
   languages: "", feeStance: "", feeNote: "", website: "", linkedin: "", files: {},
 };
@@ -53,6 +53,24 @@ export function cleanEngagements(raw) {
   });
 }
 
+const STOP = new Set("with from that this have will their about into your what when where which year annual conference summit forum event session panel talk week days".split(" "));
+const words = (t) => new Set(String(t || "").toLowerCase().match(/[a-z]{4,}/g)?.filter((w) => !STOP.has(w)) || []);
+/**
+ * Which past engagements best fit this event? Counts shared words between the event and each
+ * engagement's name, topic and organiser, then prefers recent ones. Returns up to n ids, best first.
+ */
+export function suggestEngagements(engagements, event, n = 3) {
+  const list = (engagements || []).filter((e) => e.title);
+  const ev = words(`${event?.title} ${event?.type} ${event?.notes} ${event?.contactName} ${event?.outcomesSought}`);
+  const scored = list.map((e) => {
+    const hit = [...words(`${e.title} ${e.topic} ${e.organiser}`)].filter((w) => ev.has(w)).length;
+    return { e, hit };
+  }).sort((a, b) => b.hit - a.hit || String(b.e.date).localeCompare(String(a.e.date)));
+  const matched = scored.filter((x) => x.hit > 0).slice(0, n);
+  if (matched.length) return { ids: matched.map((x) => x.e.id), matched: true };
+  return { ids: scored.slice(0, Math.min(2, n)).map((x) => x.e.id), matched: false };
+}
+
 /** Whitelist what is read from or written to the database. */
 export function cleanProfile(raw) {
   const r = raw && typeof raw === "object" ? raw : {};
@@ -66,7 +84,7 @@ export function cleanProfile(raw) {
     topics: clip(r.topics, 2000), pastTalks: clip(r.pastTalks, 4000), whyMe: clip(r.whyMe, 1000),
     languages: clip(r.languages, 200), feeStance: ["", "Pro bono", "Negotiable", "Paid"].includes(r.feeStance) ? r.feeStance : "",
     feeNote: clip(r.feeNote, 300), website: safeUrl(r.website), linkedin: safeUrl(r.linkedin), files,
-    engagements: cleanEngagements(r.engagements),
+    engagements: cleanEngagements(r.engagements), useTrackRecord: r.useTrackRecord === "always" ? "always" : "ask",
   };
 }
 
