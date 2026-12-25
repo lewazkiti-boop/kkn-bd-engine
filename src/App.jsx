@@ -2762,7 +2762,7 @@ function OnePagersSection({ f, setF, busy, setBusy, setMsg, persist }) {
               <Field label="Topics for this theme (one per line)"><textarea rows={4} value={t.topics} maxLength={1500} onChange={(e) => update(t.id, { topics: e.target.value })} placeholder={"AI governance for regulators\nDigital evidence in court"} /></Field>
               <Field label="Short bio for this theme (optional)"><textarea rows={4} value={t.bio} maxLength={1200} onChange={(e) => update(t.id, { bio: e.target.value })} placeholder="Leave blank to use my main short bio" /></Field>
               {[["file", "one-pager", "Upload the one-pager"], ["cv", "CV", "Upload a CV for this theme"]].map(([field, label, cta]) => (
-                <div key={field}>
+                <div key={field} className="file-slot-group">
                   {t[field] && (
                     <div className="file-slot-row">
                       <button type="button" className="btn btn-ghost" onClick={() => view(t, field)}>{label === "CV" ? "CV: " : ""}{t[field].name}</button>
@@ -9642,7 +9642,8 @@ export function Style() {
       .check-row{ display:flex; align-items:center; gap:8px; font-size:14px; margin:6px 0; }
       .check-row input{ width:auto; }
       .file-slot-row .btn{ max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .file-pick{ align-self:flex-start; cursor:pointer; }
+      .file-pick{ align-self:flex-start; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box; flex:0 0 auto; }
+      .file-slot-group{ display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin-bottom:10px; }
       .check-row{ display:flex; gap:10px; align-items:flex-start; font-size:14px; margin-top:10px; }
       .check-row input{ margin-top:3px; flex:none; width:auto; }
       .plain-fieldset{ border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:12px; }
