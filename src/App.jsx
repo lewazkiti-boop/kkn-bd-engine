@@ -2596,16 +2596,39 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
   const [state, setState] = useState("loading"); // loading | ready | error
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState("");
+  // Unsaved edits are kept on this device, so leaving to copy something and coming back loses nothing.
+  const draftKey = `bidi-profile-draft-${me || "me"}`;
+  const baseline = useRef("");
   useEffect(() => {
     let live = true;
     loadMyProfile()
-      .then(({ data, shared: sh }) => { if (live) { setF({ ...EMPTY_PROFILE, ...data }); setShared(sh); setState("ready"); } })
+      .then(({ data, shared: sh }) => {
+        if (!live) return;
+        const saved = { ...EMPTY_PROFILE, ...data };
+        baseline.current = JSON.stringify([saved, sh]);
+        let draft = null;
+        try { draft = JSON.parse(localStorage.getItem(draftKey) || "null"); } catch { draft = null; }
+        if (draft?.f && JSON.stringify([draft.f, !!draft.shared]) !== baseline.current) {
+          setF({ ...EMPTY_PROFILE, ...draft.f }); setShared(!!draft.shared);
+          setMsg("Restored your unsaved changes. Tap Save to keep them.");
+        } else { setF(saved); setShared(sh); }
+        setState("ready");
+      })
       .catch(() => { if (live) setState("error"); });
     return () => { live = false; };
   }, []);
+  useEffect(() => {
+    if (state !== "ready") return;
+    try {
+      if (JSON.stringify([f, shared]) === baseline.current) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, JSON.stringify({ f, shared, at: Date.now() }));
+    } catch { /* storage full or private mode: the draft just isn't kept */ }
+  }, [f, shared, state]);
   const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); setMsg(""); };
   const persist = async (next, nextShared) => {
     await saveMyProfile(next, nextShared, activeFirm?.id);
+    baseline.current = JSON.stringify([next, !!nextShared]);
+    try { localStorage.removeItem(draftKey); } catch { /* ignore */ }
   };
   // Engagements ticked "share to the firm's Events list" appear there as past events (no files, no testimonial).
   const syncFirmEvents = (list) => {
@@ -6320,8 +6343,14 @@ function FirmAccessPage({ activeFirm }) {
   );
 }
 
+const OPEN_SETTINGS_KEY = "bidi-open-settings";
+// If the app was reloaded while a settings page was open (for example after switching to another app), reopen it.
+const resumeSettings = () => { try { const v = JSON.parse(localStorage.getItem(OPEN_SETTINGS_KEY) || "null"); return v && Date.now() - v.at < 12 * 3600 * 1000 ? v : null; } catch { return null; } };
+const forgetSettings = () => { try { localStorage.removeItem(OPEN_SETTINGS_KEY); } catch { /* ignore */ } };
+
 function SettingsModal({ store, permissions = ROLE_PERMISSIONS.partner, me, activeFirm, canExport = false, isFirmOwner = false, demoActive = false, onLoadDemoData, onClearDemoData, onClearAllData, initialPage = null, onClose }) {
   const [page, setPage] = useState(initialPage); // null = menu, or a SETTINGS_PAGES key
+  useEffect(() => { try { localStorage.setItem(OPEN_SETTINGS_KEY, JSON.stringify({ page, at: Date.now() })); } catch { /* ignore */ } }, [page]);
   const visiblePages = SETTINGS_PAGES.filter(
     (p) => (!p.requiresAmounts || permissions.seeAmounts) && (!p.partnerOnly || permissions.manageRoles) && (!p.ownerOnly || isFirmOwner)
   );
@@ -6561,8 +6590,8 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
   const [showArchived, setShowArchived] = useState({});
   const [showArchivedTenders, setShowArchivedTenders] = useState({});
   const [notifOpen, setNotifOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialPage, setSettingsInitialPage] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(() => !!resumeSettings());
+  const [settingsInitialPage, setSettingsInitialPage] = useState(() => resumeSettings()?.page || null);
   const demoHelperKey = `bideey-demo-helper-${activeFirmId}`;
   const demoBackupKey = `bideey-demo-backup-${activeFirmId}`;
   const demoLoadOfferKey = `bideey-demo-load-offer-${activeFirmId}`;
@@ -7041,7 +7070,7 @@ export default function App({ session, activeFirm, membershipRole, onSignOut, is
           onClearDemoData={clearDashboardSampleData}
           onClearAllData={clearDashboardAllData}
           initialPage={settingsInitialPage}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => { forgetSettings(); setSettingsOpen(false); }}
         />
       )}
 
