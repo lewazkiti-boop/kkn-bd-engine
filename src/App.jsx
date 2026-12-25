@@ -8,7 +8,7 @@ import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
 import { extractPdfText } from "./lib/tenderParse";
 import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
-import { EMPTY_PROFILE, ENGAGEMENT_ROLES, MAX_ONE_PAGERS, suggestEngagements, suggestOnePager, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
+import { EMPTY_PROFILE, ENGAGEMENT_ROLES, MAX_ONE_PAGERS, fetchPrivateBytes, suggestEngagements, suggestOnePager, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 import { cleanDocuments, uploadTenderDoc, removeTenderDocs, tenderDocUrl } from "./lib/tenderDocs";
 
 /* ------------------------------------------------------------------ *
@@ -2699,6 +2699,7 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
           </div>
         );
       })}
+      <LettersSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <OnePagersSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <TrackRecordSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <label className="check-row">
@@ -2707,6 +2708,62 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
       </label>
       <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
       {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
+  const L = f.letter || {};
+  const setL = (patch) => setF((x) => ({ ...x, letter: { ...(x.letter || {}), ...patch } }));
+  const upload = async (field, file) => {
+    if (!file) return;
+    setBusy(`lt-${field}`); setMsg("");
+    try {
+      const meta = await uploadSpeakerFile(field, file);
+      const old = L[field]?.path;
+      const next = { ...f, letter: { ...L, [field]: meta } };
+      await persist(next); setF(next); if (old) removeSpeakerFile(old); setMsg("Image uploaded.");
+    } catch (e) { setMsg(e?.message || "Upload failed."); }
+    setBusy("");
+  };
+  const drop = async (field) => {
+    setBusy(`lt-${field}`); setMsg("");
+    try {
+      const old = L[field]?.path;
+      const next = { ...f, letter: { ...L, [field]: null } };
+      await persist(next); setF(next); if (old) removeSpeakerFile(old);
+    } catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const view = async (field) => {
+    try { const url = await speakerFileUrl(L[field].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Files aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
+  const slots = [
+    ["letterhead", "Letterhead", "Optional. Letters already use the KKN Law LLP letterhead. Upload a full A4 JPG or PNG only to use a different one."],
+    ["signature", "Signature", "A JPG or PNG of your signature on a white or clear background. It is added to your letters automatically."],
+  ];
+  return (
+    <>
+      <h4 className="subhead">My letters</h4>
+      <p className="muted-line">Used for the signed proposal letter you can add to a pitch. Your signature and letterhead are private to you.</p>
+      {slots.map(([field, label, hint]) => (
+        <div key={field} className="file-slot">
+          <strong>{label}</strong> <span className="muted-line">{hint}</span>
+          {L[field] && (
+            <div className="file-slot-row">
+              <button type="button" className="btn btn-ghost" onClick={() => view(field)}>{L[field].name}</button>
+              <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => drop(field)}>Remove</button>
+            </div>
+          )}
+          <label className="btn btn-ghost file-pick">
+            {busy === `lt-${field}` ? "Uploading…" : L[field] ? "Replace" : "Upload"}
+            <input type="file" hidden disabled={!!busy} accept="image/jpeg,image/png" onChange={(e) => { upload(field, e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+        </div>
+      ))}
+      <Field label="Name under the signature"><input value={L.signoffName || ""} maxLength={80} onChange={(e) => setL({ signoffName: e.target.value })} placeholder="e.g. Gerald Kiti" /></Field>
+      <Field label="Titles under your name (one per line, up to 3)"><textarea rows={3} value={L.titles || ""} maxLength={400} onChange={(e) => setL({ titles: e.target.value })} placeholder={"Principal Legal Counsel, Office of the Speaker of the Senate\nFounding Partner, KKN Law LLP"} /></Field>
+      <Field label="Contact line"><input value={L.contact || ""} maxLength={200} onChange={(e) => setL({ contact: e.target.value })} placeholder="name@firm.com | 07XX XXX XXX" /></Field>
     </>
   );
 }
@@ -3838,6 +3895,12 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const [opened, setOpened] = useState(false);
   const [msg, setMsg] = useState("");
   const [useTrack, setUseTrack] = useState(false);
+  const [useLetter, setUseLetter] = useState(false);
+  const [letterBody, setLetterBody] = useState("");
+  const [letterBusy, setLetterBusy] = useState("");
+  const [letterPdf, setLetterPdf] = useState(null); // { url, name }
+  const [letterSource, setLetterSource] = useState("");
+  const [letterRef, setLetterRef] = useState("");
   const [themeId, setThemeId] = useState("");
   const [suggestedTheme, setSuggestedTheme] = useState("");
   const [picked, setPicked] = useState([]);
@@ -3866,15 +3929,45 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
   const write = async () => {
     setBusy(true); setMsg("");
-    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel, engagements: chosenEngs, theme: chosenTheme });
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel, engagements: chosenEngs, theme: chosenTheme, hasLetter: useLetter && channel === "email" });
     setDrafts((x) => ({ ...x, [channel]: d })); setOpened(false); setBusy(false);
   };
   const href = !draft ? undefined
     : isWa ? `https://wa.me/${waNumber}?text=${encodeURIComponent(draft.body)}`
     : mailHref({ to: toEmail, subject: draft.subject, body: draft.body });
-  const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key] && !(x.key === "cv" && chosenTheme?.cv)) : [];
+  const files = profile ? FILE_SLOTS.filter((x) => profile.files?.[x.key] && !(x.key === "cv" && chosenTheme?.cv)) : [];
   const themeFile = chosenTheme?.file ? { path: chosenTheme.file.path, label: `One-pager (${chosenTheme.name || "theme"}): ${chosenTheme.file.name}` } : null;
   const themeCv = chosenTheme?.cv ? { path: chosenTheme.cv.path, label: `CV (${chosenTheme.name || "theme"}): ${chosenTheme.cv.name}` } : null;
+  const writeLetter = async () => {
+    setLetterBusy("write"); setMsg("");
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel: "letter", engagements: chosenEngs, theme: chosenTheme });
+    setLetterBody(d.body); setLetterSource(d.source); setLetterBusy("");
+  };
+  const makeLetter = async () => {
+    setLetterBusy("pdf"); setMsg("");
+    try {
+      const { buildLetterPdf, loadLetterAssets } = await import("./lib/letter");
+      const assets = await loadLetterAssets();
+      const L = profile.letter || {};
+      const [letterheadImageBytes, signatureBytes] = await Promise.all(["letterhead", "signature"].map((k) => (L[k] ? fetchPrivateBytes(L[k].path).catch(() => null) : null)));
+      const verb = role === "Moderator" ? "moderate a session" : role === "Panelist" ? "join a panel" : "speak";
+      const venueTown = String(event.venue || "").split(",").pop().trim();
+      const bytes = await buildLetterPdf({
+        date: todayISO(), ref: letterRef.trim(),
+        recipient: [event.title, event.venue && event.venue !== venueTown ? event.venue.split(",").slice(0, -1).join(",").trim() : ""].filter(Boolean),
+        town: venueTown && !/teams|zoom|online|virtual/i.test(venueTown) ? venueTown : "",
+        channel: channel === "whatsapp" ? "BY WHATSAPP" : "BY EMAIL", attention: event.contactName?.trim() || "",
+        subject: `Proposal to ${verb} at ${event.title}`,
+        body: letterBody, engagements: chosenEngs,
+        signoffName: L.signoffName || sender, titles: L.titles || profile.headline || "", contact: L.contact || "",
+        letterheadImageBytes, signatureBytes,
+      }, assets);
+      if (letterPdf?.url) URL.revokeObjectURL(letterPdf.url);
+      const name = `Proposal letter - ${event.title}`.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 70).trim() + ".pdf";
+      setLetterPdf({ url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), name, signed: Boolean(signatureBytes) });
+    } catch { setMsg("Couldn't create the letter. Try again."); }
+    setLetterBusy("");
+  };
   const proofFiles = chosenEngs.flatMap((e) => e.evidence.map((ev) => ({ ...ev, event: e.title })));
   const openPath = async (path) => {
     try { const url = await speakerFileUrl(path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
@@ -3938,6 +4031,31 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
               </select>
             </Field>
           )}
+          {profile && (
+            <div className="file-slot">
+              <label className="check-row">
+                <input type="checkbox" checked={useLetter} onChange={(e) => { setUseLetter(e.target.checked); setMsg(""); }} />
+                <span><strong>Add a signed letter (PDF)</strong></span>
+              </label>
+              {useLetter && (
+                <>
+                  <p className="pick-hint">A formal proposal letter on your letterhead. The email becomes a short cover note that points to it.{!profile.letter?.signature ? " No signature uploaded yet. Add one in My speaker profile → My letters." : ""}</p>
+                  <button type="button" className="btn btn-ghost" disabled={!!letterBusy} onClick={writeLetter}>{letterBusy === "write" ? "Writing…" : letterBody ? "Write the letter again" : "Write the letter"}</button>
+                  {letterBody && (
+                    <>
+                      <p className="pick-hint">{letterSource === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely. Your track record and signature are added by the letter itself.</p>
+                      <Field label="Our Ref (optional)"><input value={letterRef} maxLength={60} onChange={(e) => { setLetterRef(e.target.value); setLetterPdf(null); }} placeholder="e.g. KKN/GK/SPK/001/2026" /></Field>
+                      <Field label="Letter text"><textarea rows={10} value={letterBody} maxLength={3000} onChange={(e) => { setLetterBody(e.target.value); setLetterPdf(null); }} /></Field>
+                      <button type="button" className="btn btn-primary" disabled={!!letterBusy} onClick={makeLetter}>{letterBusy === "pdf" ? "Creating…" : letterPdf ? "Create it again" : "Create the signed letter"}</button>
+                    </>
+                  )}
+                  {letterPdf && (
+                    <a className="btn btn-ghost" href={letterPdf.url} download={letterPdf.name} target="_blank" rel="noopener noreferrer">📄 Open the letter{letterPdf.signed ? "" : " (unsigned)"}</a>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
           <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : draft ? "Write it again" : `Write the ${isWa ? "WhatsApp message" : "draft"}`}</button>
           {draft && (
@@ -3953,11 +4071,12 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
                   </div>
                 </>
               )}
-              {(files.length > 0 || themeFile || themeCv) && (
+              {(files.length > 0 || themeFile || themeCv || (useLetter && letterPdf)) && (
                 <>
                   <p className="pick-hint">{isWa ? "Send the message first, then follow up with your files from WhatsApp. Open one here and share it from your phone:" : "Attach these to the email yourself. Open one here to download it:"}</p>
                   <div className="pick-actions">
                     {files.map((x) => <button key={x.key} type="button" className="btn btn-ghost" onClick={() => openFile(x.key)}>{x.label}: {profile.files[x.key].name}</button>)}
+                    {useLetter && letterPdf && <a className="btn btn-ghost" href={letterPdf.url} download={letterPdf.name} target="_blank" rel="noopener noreferrer">Signed letter: {letterPdf.name}</a>}
                     {themeCv && <button type="button" className="btn btn-ghost" onClick={() => openPath(themeCv.path)}>{themeCv.label}</button>}
                     {themeFile && <button type="button" className="btn btn-ghost" onClick={() => openPath(themeFile.path)}>{themeFile.label}</button>}
                   </div>

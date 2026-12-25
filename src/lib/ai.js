@@ -40,7 +40,7 @@ export const PITCH_ROLES = ["Speaker", "Panelist", "Moderator"];
 const firstLines = (t, n) => String(t || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, n);
 
 /** Plain template used when the AI service isn't switched on or fails. Uses only facts the lawyer entered. */
-export function localPitch({ profile, event, role, senderName, angle, channel = "email", engagements = [], theme = null }) {
+export function localPitch({ profile, event, role, senderName, angle, channel = "email", engagements = [], theme = null, hasLetter = false }) {
   const proof = engagements.slice(0, 3).map((e) => `${e.role === "Keynote" ? "gave the keynote" : e.role === "Moderator" ? "moderated" : e.role === "Panelist" ? "was a panelist" : "spoke"} at ${e.title}${e.date ? ` (${e.date.slice(0, 4)})` : ""}`);
   const proofLine = proof.length ? `Recently I ${proof.join("; ")}.` : "";
   const topics = firstLines(theme?.topics?.trim() ? theme.topics : profile?.topics, 2);
@@ -61,6 +61,12 @@ export function localPitch({ profile, event, role, senderName, angle, channel = 
     ];
     return { subject: "", body: lines.filter(Boolean).join("\n\n") };
   }
+  if (hasLetter) {
+    return {
+      subject: `${role === "Speaker" ? "Speaking" : role} proposal: ${event.title}`.slice(0, 160),
+      body: [`Dear ${greet || "Organising Team"},`, "", `I would like to offer to ${verb} at ${event.title}${when}. Please find my signed proposal letter attached, together with ${attached.length ? attached.join(" and ") : "my profile"}.`, angle ? `\n${angle}` : "", "\nI would be glad to discuss further at your convenience.", "\nKind regards,", senderName || "", profile?.headline || ""].join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+    };
+  }
   const lines = [
     `Dear ${greet || "Organising Team"},`,
     "",
@@ -79,20 +85,34 @@ export function localPitch({ profile, event, role, senderName, angle, channel = 
 }
 
 /** Draft a pitch: AI first (uses the saved profile and writing style), template as fallback. channel: "email" | "whatsapp". */
-export async function draftSpeakerPitch({ profile, event, role, senderName, angle, channel = "email", engagements = [], theme = null }) {
+export async function draftSpeakerPitch({ profile, event, role, senderName, angle, channel = "email", engagements = [], theme = null, hasLetter = false }) {
   try {
     const { data, error } = await supabase.functions.invoke("ai-assist", {
       body: {
-        action: "draft-pitch", role, angle, senderName, channel, engagementIds: engagements.slice(0, 3).map((e) => e.id), onePagerId: theme?.id || undefined,
+        action: "draft-pitch", role, angle, senderName, channel, engagementIds: engagements.slice(0, 3).map((e) => e.id), onePagerId: theme?.id || undefined, hasLetter: hasLetter || undefined,
         title: event.title, type: event.type, venue: event.venue, contactName: event.contactName, notes: event.notes,
         dates: [event.startDate, event.endDate].filter(Boolean).join(" to "),
       },
     });
-    if (!error && data?.draft?.body && (channel === "whatsapp" || data.draft.subject)) return { ...data.draft, source: "ai" };
+    if (!error && data?.draft?.body && (channel !== "email" || data.draft.subject)) return { ...data.draft, source: "ai" };
   } catch {
     // fall back to the template
   }
-  return { ...localPitch({ profile, event, role, senderName, angle, channel, engagements, theme }), source: "template" };
+  if (channel === "letter") return { body: localLetterBody({ profile, event, role, theme, engagements, angle }), source: "template" };
+  return { ...localPitch({ profile, event, role, senderName, angle, channel, engagements, theme, hasLetter }), source: "template" };
+}
+
+/** The standard wording used until AI is switched on. */
+export function localLetterBody({ profile, event, role, theme, engagements = [], angle }) {
+  const verb = role === "Moderator" ? "moderate a session" : role === "Panelist" ? "join a panel" : "speak";
+  const topics = String(theme?.topics?.trim() ? theme.topics : profile?.topics || "").split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 2);
+  const bio = (theme?.bio?.trim() || profile?.shortBio || "").trim();
+  const when = event.startDate ? ` on ${event.startDate}` : "";
+  const p1 = `I write to offer to ${verb} at ${event.title}${when}${event.venue ? ` in ${event.venue}` : ""}. I would be honoured to contribute to your programme.`;
+  const p2 = [bio, topics.length ? `I can speak on ${topics.join(" and ")}.` : "", angle || ""].filter(Boolean).join(" ");
+  const p3 = engagements.length ? "I have set out some of my recent speaking engagements below, and I would gladly provide references." : "";
+  const p4 = "I would welcome the opportunity to discuss how I can add value to your audience. Please let me know a convenient time to talk.";
+  return [p1, p2, p3, p4].filter(Boolean).join("\n\n");
 }
 
 /** WhatsApp wants digits only with the country code. A Kenyan 07… or 01… number gets 254. */
