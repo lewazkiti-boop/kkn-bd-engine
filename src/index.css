@@ -3,3 +3,7 @@
 .sig-pad { margin-top: 10px; }
 .sig-canvas { display: block; width: 100%; aspect-ratio: 5 / 2; background: #fff; border: 1.5px dashed var(--line, #c9c2b0); border-radius: 12px; touch-action: none; }
 .sig-pad .file-slot-row { margin-top: 8px; }
+
+.save-toast { position: fixed; left: 50%; top: 84px; transform: translateX(-50%); z-index: 1000; max-width: 90vw; padding: 14px 22px; border-radius: 14px; background: #1f7a4d; color: #fff; font-weight: 700; box-shadow: 0 8px 24px rgba(0,0,0,.28); text-align: center; animation: toast-in .2s ease-out; }
+.save-toast-bad { background: #a12a2a; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
