@@ -43,9 +43,12 @@ export async function buildLetterPdf(input, assets) {
   let lhPage = null; let lhImage = null;
   if (input.letterheadImageBytes) {
     const u8 = new Uint8Array(input.letterheadImageBytes);
-    try { lhImage = u8[0] === 0x89 ? await doc.embedPng(u8) : await doc.embedJpg(u8); } catch { lhImage = null; }
+    try {
+      if (u8[0] === 0x25 && u8[1] === 0x50) [lhPage] = await doc.embedPdf(u8, [0]);   // a PDF letterhead: its first page
+      else lhImage = u8[0] === 0x89 ? await doc.embedPng(u8) : await doc.embedJpg(u8);
+    } catch { lhImage = null; lhPage = null; }
   }
-  if (!lhImage) [lhPage] = await doc.embedPdf(assets.letterheadPdf, [0]);
+  if (!lhImage && !lhPage) [lhPage] = await doc.embedPdf(assets.letterheadPdf, [0]);
   const signature = input.signatureBytes ? await (async () => { const u8 = new Uint8Array(input.signatureBytes); try { return u8[0] === 0x89 ? await doc.embedPng(u8) : await doc.embedJpg(u8); } catch { return null; } })() : null;
 
   const P = { n: 0, y: 0, p: null };
