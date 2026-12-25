@@ -2596,6 +2596,8 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
   const [state, setState] = useState("loading"); // loading | ready | error
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState("");
+  const [toast, setToast] = useState(null); // {ok, text}: a pop-up that confirms a save
+  useEffect(() => { if (!toast) return undefined; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
   // Unsaved edits are kept on this device, so leaving to copy something and coming back loses nothing.
   const draftKey = `bidi-profile-draft-${me || "me"}`;
   const baseline = useRef("");
@@ -2649,7 +2651,8 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
   };
   const save = async () => {
     setBusy("save"); setMsg("");
-    try { await persist(f, shared); syncFirmEvents(f.engagements); setMsg("Saved."); } catch { setMsg("Couldn't save. Check your connection and try again."); }
+    try { await persist(f, shared); syncFirmEvents(f.engagements); setMsg("Saved."); setToast({ ok: true, text: "Profile saved successfully" }); }
+    catch { setMsg("Couldn't save. Check your connection and try again."); setToast({ ok: false, text: "Couldn't save. Check your connection and try again." }); }
     setBusy("");
   };
   const upload = async (slot, file) => {
@@ -2731,6 +2734,7 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
       </label>
       <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
       {msg && <p className="muted-line" role="status">{msg}</p>}
+      {toast && <div className={`save-toast${toast.ok ? "" : " save-toast-bad"}`} role="status" onClick={() => setToast(null)}>{toast.ok ? "✓ " : ""}{toast.text}</div>}
     </>
   );
 }
