@@ -8,7 +8,7 @@ import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
 import { extractPdfText } from "./lib/tenderParse";
 import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
-import { EMPTY_PROFILE, ENGAGEMENT_ROLES, suggestEngagements, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
+import { EMPTY_PROFILE, ENGAGEMENT_ROLES, MAX_ONE_PAGERS, suggestEngagements, suggestOnePager, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 import { cleanDocuments, uploadTenderDoc, removeTenderDocs, tenderDocUrl } from "./lib/tenderDocs";
 
 /* ------------------------------------------------------------------ *
@@ -2699,6 +2699,7 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
           </div>
         );
       })}
+      <OnePagersSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <TrackRecordSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <label className="check-row">
         <input type="checkbox" checked={shared} onChange={(e) => { setShared(e.target.checked); setMsg(""); }} />
@@ -2706,6 +2707,85 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
       </label>
       <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
       {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function OnePagersSection({ f, setF, busy, setBusy, setMsg, persist }) {
+  const list = f.onePagers || [];
+  const [editId, setEditId] = useState(null);
+  const update = (id, patch) => setF((x) => ({ ...x, onePagers: (x.onePagers || []).map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+  const add = () => {
+    const id = uid();
+    setF((x) => ({ ...x, onePagers: [...(x.onePagers || []), { id, name: "", keywords: "", topics: "", file: null }] }));
+    setEditId(id);
+  };
+  const remove = async (t) => {
+    const next = { ...f, onePagers: list.filter((x) => x.id !== t.id) };
+    setBusy("op"); setMsg("");
+    try { await persist(next); setF(next); if (t.file) removeSpeakerFile(t.file.path); setEditId(null); }
+    catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const upload = async (t, file) => {
+    if (!file) return;
+    setBusy(`op-${t.id}`); setMsg("");
+    try {
+      const meta = await uploadSpeakerFile("onePager", file);
+      const old = t.file?.path;
+      const next = { ...f, onePagers: list.map((x) => (x.id === t.id ? { ...x, file: meta } : x)) };
+      await persist(next); setF(next); if (old) removeSpeakerFile(old); setMsg("File uploaded.");
+    } catch (e) { setMsg(e?.message || "Upload failed."); }
+    setBusy("");
+  };
+  const removeFile = async (t) => {
+    setBusy(`op-${t.id}`); setMsg("");
+    try {
+      const next = { ...f, onePagers: list.map((x) => (x.id === t.id ? { ...x, file: null } : x)) };
+      await persist(next); setF(next); removeSpeakerFile(t.file.path);
+    } catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const view = async (t) => {
+    try { const url = await speakerFileUrl(t.file.path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Files aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
+  return (
+    <>
+      <h4 className="subhead">My one-pagers</h4>
+      <p className="muted-line">One per theme you speak on, for example AI and technology, or commercial law. When you pitch, Bidi suggests the one that fits the event and uses its topics. Up to {MAX_ONE_PAGERS}.</p>
+      {list.map((t) => (
+        <div key={t.id} className="file-slot">
+          {editId === t.id ? (
+            <>
+              <Field label="Theme name"><input value={t.name} maxLength={60} onChange={(e) => update(t.id, { name: e.target.value })} placeholder="e.g. AI and technology" /></Field>
+              <Field label="Keywords that match events (commas)"><input value={t.keywords} maxLength={300} onChange={(e) => update(t.id, { keywords: e.target.value })} placeholder="AI, data protection, digital rights, fintech" /></Field>
+              <Field label="Topics for this theme (one per line)"><textarea rows={4} value={t.topics} maxLength={1500} onChange={(e) => update(t.id, { topics: e.target.value })} placeholder={"AI governance for regulators\nDigital evidence in court"} /></Field>
+              {t.file && (
+                <div className="file-slot-row">
+                  <button type="button" className="btn btn-ghost" onClick={() => view(t)}>{t.file.name}</button>
+                  <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => removeFile(t)}>Remove file</button>
+                </div>
+              )}
+              <label className="btn btn-ghost file-pick">
+                {busy === `op-${t.id}` ? "Uploading…" : t.file ? "Replace file" : "Upload the one-pager"}
+                <input type="file" hidden disabled={!!busy} accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(e) => { upload(t, e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
+              <p className="pick-hint">PDF or Word, up to 5 MB.</p>
+              <div className="file-slot-row">
+                <button type="button" className="btn btn-ghost" onClick={() => setEditId(null)}>Done</button>
+                <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => remove(t)}>Delete theme</ConfirmButton>
+              </div>
+            </>
+          ) : (
+            <>
+              <strong>{t.name || "Untitled theme"}</strong>
+              <span className="muted-line">{t.file ? t.file.name : "No file yet"}{t.keywords ? ` · ${t.keywords.slice(0, 60)}` : ""}</span>
+              <div className="file-slot-row"><button type="button" className="btn btn-ghost" onClick={() => setEditId(t.id)}>Edit</button></div>
+            </>
+          )}
+        </div>
+      ))}
+      <button type="button" className="btn btn-ghost" disabled={!!busy || list.length >= MAX_ONE_PAGERS} onClick={add}>+ Add a one-pager</button>
     </>
   );
 }
@@ -3753,6 +3833,8 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const [opened, setOpened] = useState(false);
   const [msg, setMsg] = useState("");
   const [useTrack, setUseTrack] = useState(false);
+  const [themeId, setThemeId] = useState("");
+  const [suggestedTheme, setSuggestedTheme] = useState("");
   const [picked, setPicked] = useState([]);
   const [suggest, setSuggest] = useState({ ids: [], matched: false });
   useEffect(() => {
@@ -3760,11 +3842,13 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
       setProfile(data);
       const sg = suggestEngagements(data.engagements, event);
       setSuggest(sg);
+      const st = suggestOnePager(data.onePagers, event); setSuggestedTheme(st); setThemeId(st);
       if (data.useTrackRecord === "always" && data.engagements.length) { setUseTrack(true); setPicked(sg.ids); }
     }).catch(() => setProfile(EMPTY_PROFILE));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const myEngagements = (profile?.engagements || []).filter((e) => e.title);
   const orderedEngs = [...myEngagements].sort((a, b) => (suggest.ids.includes(b.id) ? 1 : 0) - (suggest.ids.includes(a.id) ? 1 : 0) || String(b.date).localeCompare(String(a.date)));
+  const chosenTheme = (profile?.onePagers || []).find((t) => t.id === themeId) || null;
   const chosenEngs = useTrack ? myEngagements.filter((e) => picked.includes(e.id)) : [];
   const flipTrack = (on) => { setUseTrack(on); if (on && !picked.length) setPicked(suggest.ids); setMsg(""); };
   const togglePick = (id) => setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur.length >= 3 ? cur : [...cur, id]));
@@ -3777,13 +3861,14 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const thin = profile && !profile.shortBio.trim() && !profile.topics.trim();
   const write = async () => {
     setBusy(true); setMsg("");
-    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel, engagements: chosenEngs });
+    const d = await draftSpeakerPitch({ profile, event, role, senderName: sender, angle: angle.trim(), channel, engagements: chosenEngs, theme: chosenTheme });
     setDrafts((x) => ({ ...x, [channel]: d })); setOpened(false); setBusy(false);
   };
   const href = !draft ? undefined
     : isWa ? `https://wa.me/${waNumber}?text=${encodeURIComponent(draft.body)}`
     : mailHref({ to: toEmail, subject: draft.subject, body: draft.body });
   const files = profile ? FILE_SLOTS.filter((x) => x.key !== "headshot" && profile.files?.[x.key]) : [];
+  const themeFile = chosenTheme?.file ? { path: chosenTheme.file.path, label: `One-pager (${chosenTheme.name || "theme"}): ${chosenTheme.file.name}` } : null;
   const proofFiles = chosenEngs.flatMap((e) => e.evidence.map((ev) => ({ ...ev, event: e.title })));
   const openPath = async (path) => {
     try { const url = await speakerFileUrl(path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Uploads aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
@@ -3839,6 +3924,14 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
               <p className="pick-hint">Add past talks in Settings → My speaker profile → My track record, and you can use them to make your pitch more persuasive.</p>
             )
           )}
+          {profile?.onePagers?.length > 0 && (
+            <Field label="Which one-pager?">
+              <select value={themeId} onChange={(e) => setThemeId(e.target.value)}>
+                <option value="">None (use my general topics)</option>
+                {profile.onePagers.map((t) => <option key={t.id} value={t.id}>{t.name || "Untitled"}{t.id === suggestedTheme ? " ⭐ suggested" : ""}</option>)}
+              </select>
+            </Field>
+          )}
           <Field label="Anything to stress? (optional)"><textarea rows={2} maxLength={500} value={angle} onChange={(e) => setAngle(e.target.value)} placeholder="e.g. their theme this year is digital trust" /></Field>
           <button type="button" className="btn btn-primary" disabled={busy || !profile} onClick={write}>{busy ? "Writing…" : draft ? "Write it again" : `Write the ${isWa ? "WhatsApp message" : "draft"}`}</button>
           {draft && (
@@ -3854,11 +3947,12 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
                   </div>
                 </>
               )}
-              {files.length > 0 && (
+              {(files.length > 0 || themeFile) && (
                 <>
                   <p className="pick-hint">{isWa ? "Send the message first, then follow up with your files from WhatsApp. Open one here and share it from your phone:" : "Attach these to the email yourself. Open one here to download it:"}</p>
                   <div className="pick-actions">
                     {files.map((x) => <button key={x.key} type="button" className="btn btn-ghost" onClick={() => openFile(x.key)}>{x.label}: {profile.files[x.key].name}</button>)}
+                    {themeFile && <button type="button" className="btn btn-ghost" onClick={() => openPath(themeFile.path)}>{themeFile.label}</button>}
                   </div>
                 </>
               )}

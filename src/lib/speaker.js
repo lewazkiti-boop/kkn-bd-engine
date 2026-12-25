@@ -20,11 +20,10 @@ export const EVIDENCE_KINDS = [
 export const FILE_SLOTS = [
   { key: "headshot", label: "Headshot", hint: "A clear, recent photo" },
   { key: "cv", label: "CV", hint: "PDF or Word, up to 5 MB" },
-  { key: "onePager", label: "Speaker one-pager", hint: "Optional. Topics, past talks, how to book you" },
 ];
 
 export const EMPTY_PROFILE = {
-  engagements: [], useTrackRecord: "ask",
+  engagements: [], onePagers: [], useTrackRecord: "ask",
   headline: "", shortBio: "", longBio: "", topics: "", pastTalks: "", whyMe: "",
   languages: "", feeStance: "", feeNote: "", website: "", linkedin: "", files: {},
 };
@@ -34,6 +33,33 @@ const safeUrl = (v) => (/^https?:\/\/\S+$/i.test(String(v || "").trim()) ? Strin
 const safeName = (n) => String(n || "file").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 80) || "file";
 
 const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+export const MAX_ONE_PAGERS = 6;
+/** Themed one-pagers: a name, matching keywords, the topics for that theme and an optional file. */
+export function cleanOnePagers(raw, legacyFile) {
+  const list = (Array.isArray(raw) ? raw : []).slice(0, MAX_ONE_PAGERS).filter((t) => t && typeof t === "object").map((t) => ({
+    id: clip(t.id, 40).replace(/[^a-zA-Z0-9_-]/g, "") || `t${Math.random().toString(36).slice(2, 10)}`,
+    name: clip(t.name, 60), keywords: clip(t.keywords, 300), topics: clip(t.topics, 1500),
+    file: t.file && typeof t.file.path === "string" && t.file.path.length < 300 ? { path: t.file.path, name: safeName(t.file.name) } : null,
+  }));
+  // A one-pager uploaded before themes existed becomes the first theme.
+  if (!list.length && legacyFile && typeof legacyFile.path === "string") {
+    list.push({ id: "general", name: "General", keywords: "", topics: "", file: { path: legacyFile.path, name: safeName(legacyFile.name) } });
+  }
+  return list;
+}
+/** Best theme for an event by shared words, or "" when nothing fits (a lone theme is always offered). */
+export function suggestOnePager(themes, event) {
+  const list = themes || [];
+  if (list.length === 1) return list[0].id;
+  const ev = words(`${event?.title} ${event?.type} ${event?.notes} ${event?.outcomesSought}`);
+  let best = ""; let top = 0;
+  list.forEach((t) => {
+    const hit = [...words(`${t.name} ${t.keywords} ${t.topics}`)].filter((w) => ev.has(w)).length;
+    if (hit > top) { top = hit; best = t.id; }
+  });
+  return best;
+}
+
 /** Whitelist the track record: past engagements with their evidence and testimonial. */
 export function cleanEngagements(raw) {
   if (!Array.isArray(raw)) return [];
@@ -84,6 +110,7 @@ export function cleanProfile(raw) {
     topics: clip(r.topics, 2000), pastTalks: clip(r.pastTalks, 4000), whyMe: clip(r.whyMe, 1000),
     languages: clip(r.languages, 200), feeStance: ["", "Pro bono", "Negotiable", "Paid"].includes(r.feeStance) ? r.feeStance : "",
     feeNote: clip(r.feeNote, 300), website: safeUrl(r.website), linkedin: safeUrl(r.linkedin), files,
+    onePagers: cleanOnePagers(r.onePagers, r.files?.onePager),
     engagements: cleanEngagements(r.engagements), useTrackRecord: r.useTrackRecord === "always" ? "always" : "ask",
   };
 }
@@ -156,7 +183,7 @@ export async function loadSharedProfiles() {
   if (error) throw error;
   return (data || []).filter((r) => r.user_id !== user?.id).map((r) => {
     const d = cleanProfile(r.data);
-    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {}, engagements: [] }; // files, evidence and testimonials never leave the owner
+    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {}, engagements: [], onePagers: [] }; // files, evidence and testimonials never leave the owner
   });
 }
 
