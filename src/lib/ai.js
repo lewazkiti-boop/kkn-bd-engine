@@ -46,7 +46,7 @@ export function localPitch({ profile, event, role, senderName, angle, channel = 
   const topics = firstLines(theme?.topics?.trim() ? theme.topics : profile?.topics, 2);
   const when = event.startDate ? ` on ${event.startDate}` : "";
   const files = profile?.files || {};
-  const attached = [files.cv && "my CV", theme?.file && "a speaker one-pager"].filter(Boolean);
+  const attached = [(theme?.cv || files.cv) && "my CV", theme?.file && "a speaker one-pager"].filter(Boolean);
   const verb = role === "Moderator" ? "moderate a session" : role === "Panelist" ? "join a panel" : "speak";
   const greet = event.contactName?.trim() || "";
   if (channel === "whatsapp") {
@@ -65,7 +65,7 @@ export function localPitch({ profile, event, role, senderName, angle, channel = 
     `Dear ${greet || "Organising Team"},`,
     "",
     `I would like to offer to ${verb} at ${event.title}${when}${event.venue ? ` in ${event.venue}` : ""}.`,
-    profile?.shortBio ? `\n${profile.shortBio}` : "",
+    (theme?.bio?.trim() || profile?.shortBio) ? `\n${theme?.bio?.trim() || profile.shortBio}` : "",
     topics.length ? `\nTopics I can bring to your audience:\n${topics.map((t) => `- ${t}`).join("\n")}` : "",
     proofLine ? `\n${proofLine}` : "",
     angle ? `\n${angle}` : "",

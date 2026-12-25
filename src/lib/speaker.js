@@ -38,12 +38,13 @@ export const MAX_ONE_PAGERS = 6;
 export function cleanOnePagers(raw, legacyFile) {
   const list = (Array.isArray(raw) ? raw : []).slice(0, MAX_ONE_PAGERS).filter((t) => t && typeof t === "object").map((t) => ({
     id: clip(t.id, 40).replace(/[^a-zA-Z0-9_-]/g, "") || `t${Math.random().toString(36).slice(2, 10)}`,
-    name: clip(t.name, 60), keywords: clip(t.keywords, 300), topics: clip(t.topics, 1500),
+    name: clip(t.name, 60), keywords: clip(t.keywords, 300), topics: clip(t.topics, 1500), bio: clip(t.bio, 1200),
     file: t.file && typeof t.file.path === "string" && t.file.path.length < 300 ? { path: t.file.path, name: safeName(t.file.name) } : null,
+    cv: t.cv && typeof t.cv.path === "string" && t.cv.path.length < 300 ? { path: t.cv.path, name: safeName(t.cv.name) } : null,
   }));
   // A one-pager uploaded before themes existed becomes the first theme.
   if (!list.length && legacyFile && typeof legacyFile.path === "string") {
-    list.push({ id: "general", name: "General", keywords: "", topics: "", file: { path: legacyFile.path, name: safeName(legacyFile.name) } });
+    list.push({ id: "general", name: "General", keywords: "", topics: "", bio: "", cv: null, file: { path: legacyFile.path, name: safeName(legacyFile.name) } });
   }
   return list;
 }

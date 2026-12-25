@@ -311,7 +311,7 @@ async function draftPitch(userId: string, input: Record<string, unknown>, apiKey
   const theme = themes.find((t) => String(t.id) === String(input.onePagerId || ""));
   const themeTopics = theme ? s(theme.topics, 1500).trim() : "";
   const payload = {
-    lawyer: { name: s(input.senderName, 80), headline: s(p.headline, 160), shortBio: s(p.shortBio, 1200), topics: themeTopics || s(p.topics, 2000), focus: theme ? s(theme.name, 60) : "", pastTalks: s(p.pastTalks, 2000), whyMe: s(p.whyMe, 600), feeStance: s(p.feeStance, 20), hasCv: Boolean(files.cv), hasOnePager: Boolean((theme?.file as Record<string, unknown> | null | undefined)?.path) },
+    lawyer: { name: s(input.senderName, 80), headline: s(p.headline, 160), shortBio: (theme ? s(theme.bio, 1200).trim() : "") || s(p.shortBio, 1200), topics: themeTopics || s(p.topics, 2000), focus: theme ? s(theme.name, 60) : "", pastTalks: s(p.pastTalks, 2000), whyMe: s(p.whyMe, 600), feeStance: s(p.feeStance, 20), hasCv: Boolean(files.cv) || Boolean((theme?.cv as Record<string, unknown> | null | undefined)?.path), hasOnePager: Boolean((theme?.file as Record<string, unknown> | null | undefined)?.path) },
     event: { title: s(input.title, 160), type: s(input.type, 40), dates: s(input.dates, 60), venue: s(input.venue, 160), contactName: s(input.contactName, 120), notes: s(input.notes, 600) },
     wanted: role,
     trackRecord: wa ? engs.map(({ testimonial: _t, ...rest }) => rest) : engs,
