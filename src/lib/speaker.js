@@ -7,7 +7,7 @@ const FILE_RULES = {
   headshot: { types: ["image/jpeg", "image/png", "image/webp"], label: "a JPG, PNG or WebP image" },
   cv: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
   onePager: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
-  letterhead: { types: ["image/jpeg", "image/png"], label: "a JPG or PNG image" },
+  letterhead: { types: ["image/jpeg", "image/png", "application/pdf"], label: "a PDF, JPG or PNG" },
   signature: { types: ["image/jpeg", "image/png"], label: "a JPG or PNG image (a photo or scan of your signature)" },
   evidence: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/jpeg", "image/png", "image/webp"], label: "a PDF, Word file or image" },
 };

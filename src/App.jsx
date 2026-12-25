@@ -2778,7 +2778,7 @@ function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
     try { const url = await speakerFileUrl(L[field].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Files aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
   };
   const slots = [
-    ["letterhead", "Letterhead", "Optional. Letters already use the KKN Law LLP letterhead. Upload a full A4 JPG or PNG only to use a different one."],
+    ["letterhead", "Letterhead", "Optional. Letters already use the KKN Law LLP letterhead. Upload a full A4 PDF, JPG or PNG only to use a different one."],
     ["signature", "Signature", "Draw it on screen, or upload a JPG or PNG on a white or clear background. It is added to your letters automatically."],
   ];
   return (
@@ -2796,7 +2796,7 @@ function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
           )}
           <label className="btn btn-ghost file-pick">
             {busy === `lt-${field}` ? "Uploading…" : L[field] ? "Replace" : "Upload"}
-            <input type="file" hidden disabled={!!busy} accept="image/jpeg,image/png" onChange={(e) => { upload(field, e.target.files?.[0]); e.target.value = ""; }} />
+            <input type="file" hidden disabled={!!busy} accept={field === "letterhead" ? "application/pdf,image/jpeg,image/png" : "image/jpeg,image/png"} onChange={(e) => { upload(field, e.target.files?.[0]); e.target.value = ""; }} />
           </label>
           {field === "signature" && !drawing && (
             <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => setDrawing(true)}>{L.signature ? "Draw again" : "Draw it on screen"}</button>
