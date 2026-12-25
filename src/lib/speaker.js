@@ -7,7 +7,16 @@ const FILE_RULES = {
   headshot: { types: ["image/jpeg", "image/png", "image/webp"], label: "a JPG, PNG or WebP image" },
   cv: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
   onePager: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
+  evidence: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/jpeg", "image/png", "image/webp"], label: "a PDF, Word file or image" },
 };
+export const ENGAGEMENT_ROLES = ["Speaker", "Panelist", "Moderator", "Keynote"];
+export const EVIDENCE_KINDS = [
+  { key: "invitation", label: "Invitation letter" },
+  { key: "thanks", label: "Thank-you note" },
+  { key: "programme", label: "Programme or flyer" },
+  { key: "photo", label: "Photo" },
+  { key: "other", label: "Other" },
+];
 export const FILE_SLOTS = [
   { key: "headshot", label: "Headshot", hint: "A clear, recent photo" },
   { key: "cv", label: "CV", hint: "PDF or Word, up to 5 MB" },
@@ -15,6 +24,7 @@ export const FILE_SLOTS = [
 ];
 
 export const EMPTY_PROFILE = {
+  engagements: [],
   headline: "", shortBio: "", longBio: "", topics: "", pastTalks: "", whyMe: "",
   languages: "", feeStance: "", feeNote: "", website: "", linkedin: "", files: {},
 };
@@ -22,6 +32,26 @@ export const EMPTY_PROFILE = {
 const clip = (v, n) => String(v ?? "").slice(0, n);
 const safeUrl = (v) => (/^https?:\/\/\S+$/i.test(String(v || "").trim()) ? String(v).trim().slice(0, 300) : "");
 const safeName = (n) => String(n || "file").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 80) || "file";
+
+const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+/** Whitelist the track record: past engagements with their evidence and testimonial. */
+export function cleanEngagements(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 60).filter((e) => e && typeof e === "object").map((e) => {
+    const evidence = (Array.isArray(e.evidence) ? e.evidence : [])
+      .filter((x) => x && typeof x.path === "string" && x.path.length < 300)
+      .slice(0, 8)
+      .map((x) => ({ path: x.path, name: safeName(x.name), kind: EVIDENCE_KINDS.some((k) => k.key === x.kind) ? x.kind : "other" }));
+    return {
+      id: clip(e.id, 40).replace(/[^a-zA-Z0-9_-]/g, "") || `e${Math.random().toString(36).slice(2, 10)}`,
+      title: clip(e.title, 160), date: isDate(e.date) ? e.date : "",
+      role: ENGAGEMENT_ROLES.includes(e.role) ? e.role : "Speaker",
+      organiser: clip(e.organiser, 120), venue: clip(e.venue, 120), topic: clip(e.topic, 200),
+      testimonial: { quote: clip(e.testimonial?.quote, 500), by: clip(e.testimonial?.by, 120) },
+      evidence, shareToFirm: !!e.shareToFirm,
+    };
+  });
+}
 
 /** Whitelist what is read from or written to the database. */
 export function cleanProfile(raw) {
@@ -36,6 +66,7 @@ export function cleanProfile(raw) {
     topics: clip(r.topics, 2000), pastTalks: clip(r.pastTalks, 4000), whyMe: clip(r.whyMe, 1000),
     languages: clip(r.languages, 200), feeStance: ["", "Pro bono", "Negotiable", "Paid"].includes(r.feeStance) ? r.feeStance : "",
     feeNote: clip(r.feeNote, 300), website: safeUrl(r.website), linkedin: safeUrl(r.linkedin), files,
+    engagements: cleanEngagements(r.engagements),
   };
 }
 
@@ -107,7 +138,7 @@ export async function loadSharedProfiles() {
   if (error) throw error;
   return (data || []).filter((r) => r.user_id !== user?.id).map((r) => {
     const d = cleanProfile(r.data);
-    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {} }; // files never leave the owner
+    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {}, engagements: [] }; // files, evidence and testimonials never leave the owner
   });
 }
 

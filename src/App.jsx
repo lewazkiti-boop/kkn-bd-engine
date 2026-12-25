@@ -8,7 +8,7 @@ import { disablePush } from "./lib/push";
 import { MAIL_APPS, getMailApp, setMailApp, syncMailApp, mailHref } from "./lib/mailApp";
 import { extractPdfText } from "./lib/tenderParse";
 import { parseTenderInput, parseEventText, readEventWebsite, draftSpeakerPitch, whatsappDigits, PITCH_ROLES } from "./lib/ai";
-import { EMPTY_PROFILE, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
+import { EMPTY_PROFILE, ENGAGEMENT_ROLES, EVIDENCE_KINDS, FILE_SLOTS, loadMyProfile, saveMyProfile, uploadSpeakerFile, removeSpeakerFile, speakerFileUrl, loadSharedProfiles, loadWritingStyle, saveWritingStyle } from "./lib/speaker";
 import { cleanDocuments, uploadTenderDoc, removeTenderDocs, tenderDocUrl } from "./lib/tenderDocs";
 
 /* ------------------------------------------------------------------ *
@@ -2590,7 +2590,7 @@ function MailAppPage({ activeFirm }) {
   );
 }
 
-function SpeakerProfilePage({ me, activeFirm }) {
+function SpeakerProfilePage({ me, activeFirm, store }) {
   const [f, setF] = useState(EMPTY_PROFILE);
   const [shared, setShared] = useState(false);
   const [state, setState] = useState("loading"); // loading | ready | error
@@ -2607,9 +2607,26 @@ function SpeakerProfilePage({ me, activeFirm }) {
   const persist = async (next, nextShared) => {
     await saveMyProfile(next, nextShared, activeFirm?.id);
   };
+  // Engagements ticked "share to the firm's Events list" appear there as past events (no files, no testimonial).
+  const syncFirmEvents = (list) => {
+    if (!store?.saveEvent) return;
+    const want = new Set();
+    (list || []).forEach((e) => {
+      if (!e.shareToFirm || !e.title || !e.date) return;
+      const id = `eng-${e.id}`; want.add(id);
+      store.saveEvent({
+        id, title: e.title, type: "Panel / talk", startDate: e.date, startTime: "", endDate: "", venue: e.venue, link: "",
+        contactName: e.organiser, contactPhone: "", contactEmail: "", role: "Speaking", status: "Attended", registerBy: "", cost: "",
+        outcomesSought: "", peopleToMeet: [], ownerId: me, attendeeIds: [], sharedWith: "all", sharedIds: [],
+        notes: `${e.role}${e.topic ? ` · ${e.topic}` : ""} (from my track record)`,
+        outcomesAchieved: "", contactsMade: "", followUpDate: "", followUpAction: "", followUpDone: true, fromTrackRecord: true,
+      });
+    });
+    (store.events || []).filter((x) => x.fromTrackRecord && x.ownerId === me && !want.has(x.id)).forEach((x) => store.deleteEvent(x.id));
+  };
   const save = async () => {
     setBusy("save"); setMsg("");
-    try { await persist(f, shared); setMsg("Saved."); } catch { setMsg("Couldn't save. Check your connection and try again."); }
+    try { await persist(f, shared); syncFirmEvents(f.engagements); setMsg("Saved."); } catch { setMsg("Couldn't save. Check your connection and try again."); }
     setBusy("");
   };
   const upload = async (slot, file) => {
@@ -2682,12 +2699,111 @@ function SpeakerProfilePage({ me, activeFirm }) {
           </div>
         );
       })}
+      <TrackRecordSection f={f} setF={setF} busy={busy} setBusy={setBusy} setMsg={setMsg} persist={(next) => persist(next, shared)} />
       <label className="check-row">
         <input type="checkbox" checked={shared} onChange={(e) => { setShared(e.target.checked); setMsg(""); }} />
         <span>Show my profile text in the Speakers directory (other partners can see it). Files stay private.</span>
       </label>
       <button type="button" className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save profile"}</button>
       {msg && <p className="muted-line" role="status">{msg}</p>}
+    </>
+  );
+}
+
+function TrackRecordSection({ f, setF, busy, setBusy, setMsg, persist }) {
+  const list = f.engagements || [];
+  const [editId, setEditId] = useState(null);
+  const update = (id, patch) => setF((x) => ({ ...x, engagements: (x.engagements || []).map((e) => (e.id === id ? { ...e, ...patch } : e)) }));
+  const add = () => {
+    const id = uid();
+    setF((x) => ({ ...x, engagements: [...(x.engagements || []), { id, title: "", date: "", role: "Speaker", organiser: "", venue: "", topic: "", testimonial: { quote: "", by: "" }, evidence: [], shareToFirm: false }] }));
+    setEditId(id);
+  };
+  const remove = async (e) => {
+    const next = { ...f, engagements: list.filter((x) => x.id !== e.id) };
+    setBusy("track"); setMsg("");
+    try { await persist(next); setF(next); e.evidence.forEach((x) => removeSpeakerFile(x.path)); setEditId(null); setMsg("Removed. Tap Save profile to update the firm's Events list."); }
+    catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const addEvidence = async (e, kind, file) => {
+    if (!file) return;
+    setBusy(`ev-${e.id}`); setMsg("");
+    try {
+      const meta = await uploadSpeakerFile("evidence", file);
+      const next = { ...f, engagements: list.map((x) => (x.id === e.id ? { ...x, evidence: [...x.evidence, { ...meta, kind }].slice(0, 8) } : x)) };
+      await persist(next); setF(next); setMsg("File added.");
+    } catch (err) { setMsg(err?.message || "Upload failed."); }
+    setBusy("");
+  };
+  const removeEvidence = async (e, ev) => {
+    setBusy(`ev-${e.id}`); setMsg("");
+    try {
+      const next = { ...f, engagements: list.map((x) => (x.id === e.id ? { ...x, evidence: x.evidence.filter((y) => y.path !== ev.path) } : x)) };
+      await persist(next); setF(next); removeSpeakerFile(ev.path);
+    } catch { setMsg("Couldn't remove it. Try again."); }
+    setBusy("");
+  };
+  const openEvidence = async (ev) => {
+    try { const url = await speakerFileUrl(ev.path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Files aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
+  };
+  const sorted = [...list].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return (
+    <>
+      <h4 className="subhead">My track record</h4>
+      <p className="muted-line">Past talks, panels and moderations. Add the invitation or thank-you note as proof, and Bidi can use the best matches when you pitch. Private to you unless you tick share on an engagement.</p>
+      {sorted.map((e) => (
+        <div key={e.id} className="file-slot">
+          {editId === e.id ? (
+            <>
+              <Field label="Event name"><input value={e.title} maxLength={160} onChange={(ev) => update(e.id, { title: ev.target.value })} placeholder="e.g. EALS Conference 2026" /></Field>
+              <Field label="Date"><input type="date" value={e.date} onChange={(ev) => update(e.id, { date: ev.target.value })} /></Field>
+              <Field label="My role">
+                <select value={e.role} onChange={(ev) => update(e.id, { role: ev.target.value })}>{ENGAGEMENT_ROLES.map((r) => <option key={r}>{r}</option>)}</select>
+              </Field>
+              <Field label="Topic I spoke on"><input value={e.topic} maxLength={200} onChange={(ev) => update(e.id, { topic: ev.target.value })} placeholder="e.g. AI and the commercial lawyer" /></Field>
+              <Field label="Organiser"><input value={e.organiser} maxLength={120} onChange={(ev) => update(e.id, { organiser: ev.target.value })} /></Field>
+              <Field label="Venue"><input value={e.venue} maxLength={120} onChange={(ev) => update(e.id, { venue: ev.target.value })} /></Field>
+              <Field label="Testimonial (optional)"><textarea rows={3} value={e.testimonial.quote} maxLength={500} onChange={(ev) => update(e.id, { testimonial: { ...e.testimonial, quote: ev.target.value } })} placeholder="What the organiser or audience said, in their words" /></Field>
+              <Field label="Said by"><input value={e.testimonial.by} maxLength={120} onChange={(ev) => update(e.id, { testimonial: { ...e.testimonial, by: ev.target.value } })} placeholder="Name and role" /></Field>
+              <strong>Proof</strong>
+              {e.evidence.map((ev) => (
+                <div key={ev.path} className="file-slot-row">
+                  <button type="button" className="btn btn-ghost" onClick={() => openEvidence(ev)}>{EVIDENCE_KINDS.find((k) => k.key === ev.kind)?.label || "File"}: {ev.name}</button>
+                  <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => removeEvidence(e, ev)}>Remove</button>
+                </div>
+              ))}
+              {e.evidence.length < 8 && (
+                <div className="file-slot-row">
+                  {EVIDENCE_KINDS.map((k) => (
+                    <label key={k.key} className="btn btn-ghost file-pick">
+                      {busy === `ev-${e.id}` ? "Uploading…" : `+ ${k.label}`}
+                      <input type="file" hidden disabled={!!busy} accept=".pdf,.docx,.jpg,.jpeg,.png,.webp" onChange={(ev) => { addEvidence(e, k.key, ev.target.files?.[0]); ev.target.value = ""; }} />
+                    </label>
+                  ))}
+                </div>
+              )}
+              <p className="pick-hint">PDF, Word or image, up to 5 MB each.</p>
+              <label className="check-row">
+                <input type="checkbox" checked={e.shareToFirm} onChange={(ev) => update(e.id, { shareToFirm: ev.target.checked })} />
+                <span>Also show this on the firm's Events list (name, date, role and venue only. Files and testimonial stay private.)</span>
+              </label>
+              <div className="file-slot-row">
+                <button type="button" className="btn btn-ghost" onClick={() => setEditId(null)}>Done</button>
+                <ConfirmButton className="btn btn-ghost btn-danger" onConfirm={() => remove(e)}>Delete engagement</ConfirmButton>
+              </div>
+            </>
+          ) : (
+            <>
+              <strong>{e.title || "Untitled engagement"}</strong>
+              <span className="muted-line">{[e.role, e.date, e.organiser].filter(Boolean).join(" · ")}{e.evidence.length ? ` · ${e.evidence.length} file${e.evidence.length === 1 ? "" : "s"}` : ""}{e.testimonial.quote ? " · testimonial" : ""}{e.shareToFirm ? " · on firm Events" : ""}</span>
+              <div className="file-slot-row"><button type="button" className="btn btn-ghost" onClick={() => setEditId(e.id)}>Edit</button></div>
+            </>
+          )}
+        </div>
+      ))}
+      <button type="button" className="btn btn-ghost" disabled={!!busy || list.length >= 60} onClick={add}>+ Add an engagement</button>
+      <p className="pick-hint">Tap Save profile below to keep changes to the details. Files are saved as you add them.</p>
     </>
   );
 }
