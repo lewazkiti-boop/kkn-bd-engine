@@ -2739,7 +2739,7 @@ function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
     try { const url = await speakerFileUrl(L[field].path); if (url) window.open(url, "_blank", "noopener"); else setMsg("Files aren't available in the demo."); } catch { setMsg("Couldn't open that file."); }
   };
   const slots = [
-    ["letterhead", "Letterhead", "A JPG or PNG of your letterhead. A full A4 page or a banner for the top both work. Leave empty to use a plain header with your name and titles."],
+    ["letterhead", "Letterhead", "Optional. Letters already use the KKN Law LLP letterhead. Upload a full A4 JPG or PNG only to use a different one."],
     ["signature", "Signature", "A JPG or PNG of your signature on a white or clear background. It is added to your letters automatically."],
   ];
   return (
@@ -3900,6 +3900,7 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const [letterBusy, setLetterBusy] = useState("");
   const [letterPdf, setLetterPdf] = useState(null); // { url, name }
   const [letterSource, setLetterSource] = useState("");
+  const [letterRef, setLetterRef] = useState("");
   const [themeId, setThemeId] = useState("");
   const [suggestedTheme, setSuggestedTheme] = useState("");
   const [picked, setPicked] = useState([]);
@@ -3945,18 +3946,22 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
   const makeLetter = async () => {
     setLetterBusy("pdf"); setMsg("");
     try {
-      const { buildLetterPdf } = await import("./lib/letter");
+      const { buildLetterPdf, loadLetterAssets } = await import("./lib/letter");
+      const assets = await loadLetterAssets();
       const L = profile.letter || {};
-      const [letterheadBytes, signatureBytes] = await Promise.all(["letterhead", "signature"].map((k) => (L[k] ? fetchPrivateBytes(L[k].path).catch(() => null) : null)));
+      const [letterheadImageBytes, signatureBytes] = await Promise.all(["letterhead", "signature"].map((k) => (L[k] ? fetchPrivateBytes(L[k].path).catch(() => null) : null)));
       const verb = role === "Moderator" ? "moderate a session" : role === "Panelist" ? "join a panel" : "speak";
+      const venueTown = String(event.venue || "").split(",").pop().trim();
       const bytes = await buildLetterPdf({
-        date: new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }),
-        recipient: [event.contactName?.trim() || "The Organising Team", event.title, event.venue].filter(Boolean),
-        subject: `Re: Proposal to ${verb} at ${event.title}`,
+        date: todayISO(), ref: letterRef.trim(),
+        recipient: [event.title, event.venue && event.venue !== venueTown ? event.venue.split(",").slice(0, -1).join(",").trim() : ""].filter(Boolean),
+        town: venueTown && !/teams|zoom|online|virtual/i.test(venueTown) ? venueTown : "",
+        channel: channel === "whatsapp" ? "BY WHATSAPP" : "BY EMAIL", attention: event.contactName?.trim() || "",
+        subject: `Proposal to ${verb} at ${event.title}`,
         body: letterBody, engagements: chosenEngs,
         signoffName: L.signoffName || sender, titles: L.titles || profile.headline || "", contact: L.contact || "",
-        letterheadBytes, signatureBytes,
-      });
+        letterheadImageBytes, signatureBytes,
+      }, assets);
       if (letterPdf?.url) URL.revokeObjectURL(letterPdf.url);
       const name = `Proposal letter - ${event.title}`.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 70).trim() + ".pdf";
       setLetterPdf({ url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), name, signed: Boolean(signatureBytes) });
@@ -4039,6 +4044,7 @@ function PitchModal({ event, me, partners, onLog, onClose }) {
                   {letterBody && (
                     <>
                       <p className="pick-hint">{letterSource === "ai" ? "Written with AI from your profile and writing style." : "Written from your profile with a standard template (AI isn't switched on yet)."} Edit freely. Your track record and signature are added by the letter itself.</p>
+                      <Field label="Our Ref (optional)"><input value={letterRef} maxLength={60} onChange={(e) => { setLetterRef(e.target.value); setLetterPdf(null); }} placeholder="e.g. KKN/GK/SPK/001/2026" /></Field>
                       <Field label="Letter text"><textarea rows={10} value={letterBody} maxLength={3000} onChange={(e) => { setLetterBody(e.target.value); setLetterPdf(null); }} /></Field>
                       <button type="button" className="btn btn-primary" disabled={!!letterBusy} onClick={makeLetter}>{letterBusy === "pdf" ? "Creating…" : letterPdf ? "Create it again" : "Create the signed letter"}</button>
                     </>
