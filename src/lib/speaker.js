@@ -7,6 +7,8 @@ const FILE_RULES = {
   headshot: { types: ["image/jpeg", "image/png", "image/webp"], label: "a JPG, PNG or WebP image" },
   cv: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
   onePager: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], label: "a PDF or Word file" },
+  letterhead: { types: ["image/jpeg", "image/png"], label: "a JPG or PNG image" },
+  signature: { types: ["image/jpeg", "image/png"], label: "a JPG or PNG image (a photo or scan of your signature)" },
   evidence: { types: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/jpeg", "image/png", "image/webp"], label: "a PDF, Word file or image" },
 };
 export const ENGAGEMENT_ROLES = ["Speaker", "Panelist", "Moderator", "Keynote"];
@@ -23,7 +25,7 @@ export const FILE_SLOTS = [
 ];
 
 export const EMPTY_PROFILE = {
-  engagements: [], onePagers: [], useTrackRecord: "ask",
+  engagements: [], onePagers: [], letter: { letterhead: null, signature: null, signoffName: "", titles: "", contact: "" }, useTrackRecord: "ask",
   headline: "", shortBio: "", longBio: "", topics: "", pastTalks: "", whyMe: "",
   languages: "", feeStance: "", feeNote: "", website: "", linkedin: "", files: {},
 };
@@ -33,6 +35,19 @@ const safeUrl = (v) => (/^https?:\/\/\S+$/i.test(String(v || "").trim()) ? Strin
 const safeName = (n) => String(n || "file").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 80) || "file";
 
 const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+export function cleanLetter(raw) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const file = (f) => (f && typeof f.path === "string" && f.path.length < 300 ? { path: f.path, name: safeName(f.name) } : null);
+  return { letterhead: file(r.letterhead), signature: file(r.signature), signoffName: clip(r.signoffName, 80), titles: clip(r.titles, 400), contact: clip(r.contact, 200) };
+}
+/** Download one of the owner's private files as bytes (for building the letter on the phone). */
+export async function fetchPrivateBytes(path) {
+  if (isDemo || !path) return null;
+  const url = await speakerFileUrl(path);
+  if (!url) return null;
+  const res = await fetch(url);
+  return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+}
 export const MAX_ONE_PAGERS = 6;
 /** Themed one-pagers: a name, matching keywords, the topics for that theme and an optional file. */
 export function cleanOnePagers(raw, legacyFile) {
@@ -111,7 +126,7 @@ export function cleanProfile(raw) {
     topics: clip(r.topics, 2000), pastTalks: clip(r.pastTalks, 4000), whyMe: clip(r.whyMe, 1000),
     languages: clip(r.languages, 200), feeStance: ["", "Pro bono", "Negotiable", "Paid"].includes(r.feeStance) ? r.feeStance : "",
     feeNote: clip(r.feeNote, 300), website: safeUrl(r.website), linkedin: safeUrl(r.linkedin), files,
-    onePagers: cleanOnePagers(r.onePagers, r.files?.onePager),
+    onePagers: cleanOnePagers(r.onePagers, r.files?.onePager), letter: cleanLetter(r.letter),
     engagements: cleanEngagements(r.engagements), useTrackRecord: r.useTrackRecord === "always" ? "always" : "ask",
   };
 }
@@ -184,7 +199,7 @@ export async function loadSharedProfiles() {
   if (error) throw error;
   return (data || []).filter((r) => r.user_id !== user?.id).map((r) => {
     const d = cleanProfile(r.data);
-    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {}, engagements: [], onePagers: [] }; // files, evidence and testimonials never leave the owner
+    return { userId: r.user_id, updatedAt: r.updated_at, ...d, files: {}, engagements: [], onePagers: [], letter: cleanLetter({}) }; // files, evidence and testimonials never leave the owner
   });
 }
 
