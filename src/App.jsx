@@ -2712,8 +2712,47 @@ function SpeakerProfilePage({ me, activeFirm, store }) {
   );
 }
 
+// Draw a signature with a finger or mouse; saved as a cropped PNG with a clear background.
+function SignaturePad({ onSave, onCancel, saving }) {
+  const ref = useRef(null);
+  const drawing = useRef(false);
+  const last = useRef(null);
+  const [inked, setInked] = useState(false);
+  const pos = (e) => { const r = ref.current.getBoundingClientRect(); return { x: ((e.clientX - r.left) / r.width) * ref.current.width, y: ((e.clientY - r.top) / r.height) * ref.current.height }; };
+  const down = (e) => { e.preventDefault(); ref.current.setPointerCapture?.(e.pointerId); drawing.current = true; last.current = pos(e); const c = ref.current.getContext("2d"); c.beginPath(); c.arc(last.current.x, last.current.y, 1.6, 0, 7); c.fillStyle = "#14213d"; c.fill(); setInked(true); };
+  const move = (e) => {
+    if (!drawing.current) return; e.preventDefault();
+    const c = ref.current.getContext("2d"), p = pos(e);
+    c.strokeStyle = "#14213d"; c.lineWidth = 3.2; c.lineCap = "round"; c.lineJoin = "round";
+    c.beginPath(); c.moveTo(last.current.x, last.current.y); c.lineTo(p.x, p.y); c.stroke(); last.current = p;
+  };
+  const up = () => { drawing.current = false; };
+  const clear = () => { const cv = ref.current; cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); setInked(false); };
+  const save = () => {
+    const cv = ref.current, c = cv.getContext("2d"), d = c.getImageData(0, 0, cv.width, cv.height).data;
+    let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0;
+    for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) if (d[(y * cv.width + x) * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 <= x0 || y1 <= y0) return;
+    const pad = 8, w = x1 - x0 + 2 * pad, h = y1 - y0 + 2 * pad, out = document.createElement("canvas");
+    out.width = w; out.height = h; out.getContext("2d").drawImage(cv, x0 - pad, y0 - pad, w, h, 0, 0, w, h);
+    out.toBlob((b) => b && onSave(new File([b], "signature-drawn.png", { type: "image/png" })), "image/png");
+  };
+  return (
+    <div className="sig-pad">
+      <p className="muted-line">Sign inside the box with your finger.</p>
+      <canvas ref={ref} width={900} height={360} className="sig-canvas" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={up} aria-label="Signature box" />
+      <div className="file-slot-row">
+        <button type="button" className="btn btn-primary" disabled={!inked || saving} onClick={save}>{saving ? "Saving…" : "Save signature"}</button>
+        <button type="button" className="btn btn-ghost" disabled={!inked || saving} onClick={clear}>Clear</button>
+        <button type="button" className="btn btn-ghost" disabled={saving} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
   const L = f.letter || {};
+  const [drawing, setDrawing] = useState(false);
   const setL = (patch) => setF((x) => ({ ...x, letter: { ...(x.letter || {}), ...patch } }));
   const upload = async (field, file) => {
     if (!file) return;
@@ -2740,7 +2779,7 @@ function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
   };
   const slots = [
     ["letterhead", "Letterhead", "Optional. Letters already use the KKN Law LLP letterhead. Upload a full A4 JPG or PNG only to use a different one."],
-    ["signature", "Signature", "A JPG or PNG of your signature on a white or clear background. It is added to your letters automatically."],
+    ["signature", "Signature", "Draw it on screen, or upload a JPG or PNG on a white or clear background. It is added to your letters automatically."],
   ];
   return (
     <>
@@ -2759,6 +2798,12 @@ function LettersSection({ f, setF, busy, setBusy, setMsg, persist }) {
             {busy === `lt-${field}` ? "Uploading…" : L[field] ? "Replace" : "Upload"}
             <input type="file" hidden disabled={!!busy} accept="image/jpeg,image/png" onChange={(e) => { upload(field, e.target.files?.[0]); e.target.value = ""; }} />
           </label>
+          {field === "signature" && !drawing && (
+            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => setDrawing(true)}>{L.signature ? "Draw again" : "Draw it on screen"}</button>
+          )}
+          {field === "signature" && drawing && (
+            <SignaturePad saving={busy === "lt-signature"} onCancel={() => setDrawing(false)} onSave={async (file) => { await upload("signature", file); setDrawing(false); }} />
+          )}
         </div>
       ))}
       <Field label="Name under the signature"><input value={L.signoffName || ""} maxLength={80} onChange={(e) => setL({ signoffName: e.target.value })} placeholder="e.g. Gerald Kiti" /></Field>
